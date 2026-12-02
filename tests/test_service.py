@@ -95,6 +95,84 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(error.exception.code, 403)
             error.exception.close()
 
+    def test_prediction_api_joins_saved_labels_without_running_builtin_pipeline(self):
+        from unittest.mock import patch
+        dataset_id = self.client.register_benchmark(load(EXAMPLE))
+        questions = self.client.questions(dataset_id)
+        self.assertEqual(len(questions), 2)
+        self.assertTrue(all(set(case) == {"id", "question"} for case in questions))
+        predictions = [
+            {"case_id": questions[0]["id"], "response": "Five days. [leave-policy-1]",
+             "contexts": [{"id": "leave-policy-1", "text": "Carryover is limited to five days."}], "latency_ms": 42},
+            {"case_id": questions[1]["id"], "response": "I do not know.", "contexts": []},
+        ]
+        with patch("observatory.jobs.run_experiment", side_effect=AssertionError("Must not run built-in RAG")):
+            job = self.client.evaluate_predictions("my-rag-corpus-v1", dataset_id, predictions,
+                                                    pipeline_config={"version": "baseline"})
+            self.assertEqual(job["status"], "QUEUED")
+            self.server.jobs.process_one()
+        done = self.client.wait(job["id"])
+        self.assertEqual(done["status"], "COMPLETE")
+        run = self.store.run(done["run_id"])
+        self.assertEqual(run["config"]["mode"], "external")
+        self.assertEqual(run["config"]["pipeline_config"], {"version": "baseline"})
+        self.assertEqual(run["summary"]["recall_at_k"]["mean"], 1)
+        traces = {trace["case_id"]: trace for trace in self.store.traces(run["id"])}
+        self.assertEqual(traces[questions[0]["id"]]["source_latency_ms"], 42)
+        self.assertEqual(traces[questions[0]["id"]]["reference"], load(EXAMPLE)["cases"][2]["reference"])
+        self.assertIsNone(traces[questions[1]["id"]]["source_latency_ms"])
+        candidate = self.client.evaluate_predictions("my-rag-corpus-v1", dataset_id, predictions,
+                                                      pipeline_config={"version": "candidate"})
+        self.server.jobs.process_one()
+        candidate_run = self.client.wait(candidate["id"])["run_id"]
+        comparison = self.client._request("GET", f"/api/compare?baseline={run['id']}&candidate={candidate_run}")
+        self.assertEqual(comparison["paired_delta"]["mean"], 0)
+
+    def test_prediction_api_rejects_incomplete_or_invalid_predictions(self):
+        dataset_id = self.client.register_benchmark(load(EXAMPLE))
+        valid = [
+            {"case_id": "leave-test-1", "response": "Five days.", "contexts": []},
+            {"case_id": "leave-test-2", "response": "I do not know.", "contexts": []},
+        ]
+        invalid = [
+            ([], "between 1 and 500"),
+            (valid[:1], "missing case_ids"),
+            ([valid[0], valid[0]], "Duplicate case_id"),
+            ([{**valid[0], "case_id": "leave-dev-1"}, valid[1]], "Unknown case_id"),
+            ([{**valid[0], "reference": "overwrite labels"}, valid[1]], "labels come from"),
+            ([{**valid[0], "contexts": "not a list"}, valid[1]], "contexts must"),
+            ([{**valid[0], "latency_ms": -1}, valid[1]], "latency_ms"),
+            ([{**valid[0], "response": ""}, valid[1]], "response"),
+            (["invalid"], "must be an object"),
+        ]
+        for predictions, error in invalid:
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                self.client.evaluate_predictions("my-rag", dataset_id, predictions)
+        with self.assertRaisesRegex(ValueError, "split must"):
+            self.client.questions(dataset_id, split="invalid")
+        with self.assertRaisesRegex(ValueError, "split must"):
+            self.client.evaluate_predictions("my-rag", dataset_id, valid, split="invalid")
+        with self.assertRaisesRegex(ValueError, "project is required"):
+            self.client.evaluate_predictions("", dataset_id, valid)
+        with self.assertRaisesRegex(ValueError, "pipeline_config"):
+            self.client._request("POST", "/api/predictions", {
+                "project": "my-rag", "dataset_id": dataset_id, "predictions": valid, "pipeline_config": []})
+        with self.assertRaises(ValueError):
+            self.client.questions("missing-dataset")
+        with self.assertRaises(ValueError):
+            self.client.evaluate_predictions("my-rag", "missing-dataset", valid)
+        unlabeled = load(EXAMPLE)
+        unlabeled["cases"] = []
+        with self.assertRaisesRegex(ValueError, "labeled"):
+            self.client.questions(self.client.register_benchmark(unlabeled))
+        self.assertEqual(self.store.jobs(), [])
+
+    def test_prediction_api_requires_session_token(self):
+        with self.assertRaises(HTTPError) as error:
+            urlopen(Request(self.base+"/api/predictions", b"{}", {"Content-Type": "application/json"}), timeout=5)
+        self.assertEqual(error.exception.code, 403)
+        error.exception.close()
+
     def test_invalid_config_and_pagination(self):
         identifier = self.client.register_benchmark(load(EXAMPLE))
         with self.assertRaisesRegex(ValueError, "top_k"):

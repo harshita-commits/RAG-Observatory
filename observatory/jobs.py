@@ -3,7 +3,7 @@ import importlib.util
 import os
 import threading
 from .benchmark import validate
-from .external import validate_records, evaluate_external
+from .external import validate_records, evaluate_external, prediction_records
 from .experiment import run_experiment
 from .providers import require_provider, settings
 
@@ -57,6 +57,11 @@ class Jobs:
         return self.store.enqueue({"kind": "external", "project": request["project"], "records": request["records"],
                                   "pipeline_config": request.get("pipeline_config", {}), "ragas": ragas, "mlflow": mlflow,
                                   "total": len(request["records"])})
+
+    def submit_predictions(self, request):
+        benchmark = self.store.benchmark(request.get("dataset_id", ""))
+        records = prediction_records(benchmark, request.get("split", "test"), request.get("predictions"))
+        return self.submit_external({**request, "records": records})
 
     def process_one(self):
         job = self.store.claim_job()

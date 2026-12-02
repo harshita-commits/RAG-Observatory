@@ -1,6 +1,7 @@
 """Framework-independent local API client; standard library only."""
 import json
 import time
+from urllib.parse import quote, urlencode
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -34,6 +35,15 @@ class ObservatoryClient:
             pipeline_config=pipeline_config or {}, ragas=ragas, mlflow=mlflow))
 
     def job(self, job_id): return self._request("GET", "/api/jobs/"+job_id)
+
+    def questions(self, dataset_id, split="test"):
+        """Return case IDs and questions only, without references or evidence labels."""
+        return self._request("GET", "/api/datasets/"+quote(dataset_id, safe="")+"/questions?"+urlencode({"split": split}))["cases"]
+
+    def evaluate_predictions(self, project, dataset_id, predictions, split="test", pipeline_config=None, ragas=False, mlflow=False):
+        """Submit {case_id, response, contexts, latency_ms?}; labels stay on the server."""
+        return self._request("POST", "/api/predictions", dict(project=project, dataset_id=dataset_id,
+            predictions=predictions, split=split, pipeline_config=pipeline_config or {}, ragas=ragas, mlflow=mlflow))
 
     def wait(self, job_id, timeout=300, interval=1):
         deadline = time.monotonic()+timeout

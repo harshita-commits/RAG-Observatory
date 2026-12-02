@@ -10,6 +10,110 @@ Observatory can evaluate outputs your project already generated. You keep your r
 
 These are batch evaluation paths. They do not attach a live observer automatically to an existing deployment or reconstruct internal source spans.
 
+## Recommended: your project calls Observatory
+
+You do not need to upload documents and run Observatory's built-in RAG pipeline.
+Instead, save your independently labeled benchmark once, then submit only your
+application's predictions against that benchmark.
+
+1. In **Run experiments**, open a labeled benchmark JSON and save its version.
+   Use your application's actual chunk IDs and corpus text, not independently
+   rechunked copies whose IDs would differ. Uploading documents alone creates no
+   labels.
+2. Open **Integrations → Connect through the API**, select the benchmark and
+   dev/test split, enter a versioned project name, and click **Generate API example**.
+3. Copy the generated Python HTTP code into your application environment and
+   replace `predict(question)` with your existing pipeline call. No Observatory
+   package or third-party HTTP library is required for this example.
+4. Run it on the machine hosting Observatory. Your pipeline receives only the
+   question and returns `response` plus `contexts: [{id, text}]`, in retrieval
+   rank order. The script submits the predictions and prints the job ID.
+5. Inspect **Recent jobs**, then **Trace explorer** and **Experiments**. Change
+   your pipeline configuration, rerun the same split, and compare the two runs.
+   Do not use the test split repeatedly to tune your configuration.
+
+### Direct HTTP contract
+
+Fetch `GET /api/datasets/{dataset_id}/questions?split=test` to obtain:
+
+```json
+{
+  "dataset_id": "SAVED_BENCHMARK_ID",
+  "split": "test",
+  "cases": [{"id": "q1", "question": "What is the annual leave entitlement?"}]
+}
+```
+
+This endpoint deliberately omits references, relevance labels and corpus text.
+It is a generation/evaluation separation, not a permissions boundary: trusted
+local clients can still read the full benchmark endpoint.
+
+Submit `POST /api/predictions` with:
+
+```json
+{
+  "project": "support-rag-corpus-v1",
+  "dataset_id": "SAVED_BENCHMARK_ID",
+  "split": "test",
+  "pipeline_config": {"version": "baseline", "model": "your-model"},
+  "ragas": false,
+  "mlflow": false,
+  "predictions": [{
+    "case_id": "q1",
+    "response": "24 days. [policy-1]",
+    "contexts": [{"id": "policy-1", "text": "Annual leave entitlement is 24 days."}],
+    "latency_ms": 180
+  }]
+}
+```
+
+The service joins predictions with the saved questions, reference answers and
+relevance labels, then queues the existing external evaluator. It does not
+retrieve evidence or generate replacement answers. `split` defaults to `test`;
+`latency_ms`, `pipeline_config`, `ragas` and `mlflow` are optional. Set RAGAS or
+MLflow to true only after configuring the corresponding server integration.
+Each prediction accepts only `case_id`, `response`, `contexts` and optional
+`latency_ms`; it cannot replace saved labels.
+
+Submit exactly one prediction per question in the selected split (1–500).
+Missing, duplicate, wrong-split or unknown IDs fail explicitly before queuing,
+so successful-only subsets cannot silently replace the intended evaluation set.
+Do not silently skip failed application calls; fix/retry them or prepare a
+separately reviewed failure cohort using the existing full-record API.
+Missing relevant evidence must remain missing from `contexts` so retrieval
+misses are measured honestly.
+
+First fetch the token from `GET /api/session` and send it in
+`X-Observatory-Token` on the POST with `Content-Type: application/json`. The
+response is HTTP 202 with a job ID; poll `GET /api/jobs/{id}` until terminal.
+Acceptance is not a quality pass. Refresh the dashboard to load newly completed
+runs, or open them from **Recent jobs**.
+
+With the optional Python SDK, the equivalent is:
+
+```python
+client = ObservatoryClient("http://127.0.0.1:8000")
+cases = client.questions(dataset_id, split="test")
+# Run YOUR pipeline on each case["question"] to build predictions.
+job = client.evaluate_predictions(
+    project="support-rag-corpus-v1",
+    dataset_id=dataset_id,
+    predictions=predictions,
+    split="test",
+    pipeline_config={"version": "baseline"},
+)
+print(client.wait(job["id"], timeout=600))
+```
+
+Keep the project/corpus version unchanged for comparisons only when the source
+corpus really is unchanged. Register a new benchmark and version the project name
+when the corpus changes. The external evaluator's fingerprint still uses the
+project name and gold labels, not an independently verified external corpus.
+This remains a loopback-only, single-user evaluation API, not a remote production
+collector. In containers, loopback refers to that container; run the caller on
+the host or arrange an approved local connection rather than exposing the
+service publicly.
+
 ## Prediction schema
 
 ```json
@@ -85,10 +189,12 @@ The existing-generation step executes where your application calls the SDK, not 
 | GET | `/api/session` | Local session token, parser/provider capabilities and limits |
 | GET | `/api/datasets` | Registered immutable benchmark metadata |
 | GET | `/api/datasets/{id}` | Full benchmark JSON |
+| GET | `/api/datasets/{id}/questions?split=test` | Case IDs and questions only for a labeled split |
 | POST | `/api/datasets` | Register validated benchmark; returns content-based ID |
 | POST | `/api/uploads` | Extract/chunk uploaded files; returns unlabeled benchmark |
 | POST | `/api/experiments` | Queue a built-in RAG experiment on a registered benchmark |
 | POST | `/api/evaluations` | Queue evaluation of existing predictions |
+| POST | `/api/predictions` | Join predictions to a saved benchmark and queue external evaluation |
 | GET | `/api/jobs` | Latest 30 public job statuses |
 | GET | `/api/jobs/{id}` | Progress, terminal status and resulting run ID |
 | GET | `/api/runs?limit=100&offset=0` | Paginated experiment reports |

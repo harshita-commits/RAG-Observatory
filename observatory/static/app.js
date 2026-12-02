@@ -44,7 +44,7 @@ async function render(){const titles={overview:'Overview',workbench:'Run experim
  traces=selected?await api(`/api/traces?run=${encodeURIComponent(selected)}`):[];
  const dataset=selectedRun()?.dataset;
  document.querySelector('.sidebar-bottom small').textContent=dataset?`${dataset.name} · ${dataset.cases} questions · ${dataset.documents} evidence chunks`:'Bundled benchmark · 24 questions · 16 documents';
- $('#main').innerHTML=await ({overview,workbench,integration,experiments,traces:traceView,evaluation,drift,methodology}[view])();bind();bindWorkbench();presentExternal();presentContextNotes();}
+ $('#main').innerHTML=await ({overview,workbench,integration,experiments,traces:traceView,evaluation,drift,methodology}[view])();bind();bindWorkbench();bindConnector();presentExternal();presentContextNotes();}
 function bind(){const picker=$('#run-select');if(picker)picker.onchange=()=>{selected=picker.value;render().catch(showError);};['#go-experiments','#all-experiments'].forEach(s=>{const b=$(s);if(b)b.onclick=()=>navigate('experiments');});document.querySelectorAll('.inspect-run').forEach(b=>b.onclick=()=>{selected=b.dataset.id;navigate('traces');});bindTraces();
  if($('#trace-search')){const filter=()=>{const term=$('#trace-search').value.toLowerCase(),status=$('#trace-filter').value;$('#trace-table').innerHTML=traceTable(traces.filter(t=>(t.question+' '+t.case_id+' '+t.trace_id).toLowerCase().includes(term)&&(status==='all'||(status==='flagged'?t.flags.length:t.status==='ERROR'))));bindTraces();};$('#trace-search').oninput=filter;$('#trace-filter').onchange=filter;}
  if($('#compare'))$('#compare').onclick=async()=>{try{const c=await api(`/api/compare?baseline=${$('#baseline').value}&candidate=${$('#candidate').value}`),v=c.paired_delta;$('#comparison-result').innerHTML=`<div class="stat-result"><span class="eyebrow">PAIRED RECALL DELTA</span><strong>${v.mean>=0?'+':''}${fmt(v.mean)}</strong><p>95% CI [${fmt(v.low)}, ${fmt(v.high)}] · ${v.n} paired answerable questions</p><p>${esc(c.interpretation)}</p><p>${v.low>0?'The interval is above zero for this benchmark.':v.high<0?'The candidate regresses on this benchmark.':'The interval includes zero; the direction remains uncertain.'}</p></div>`;}catch(e){$('#comparison-result').innerHTML=`<p class="error-message">${esc(e.message)}</p>`;}};}
@@ -63,7 +63,78 @@ function workbench(){return title('EXPERIMENT WORKBENCH','Run your own study.','
  `<div class="section-gap"></div>`+panel('Background jobs','Latest 30 jobs · progress counts processed questions · page remains usable',`<div id="job-list" class="panel-body">Loading jobs…</div>`);}
 function previewDraft(){return `<div class="filters"><strong>${esc(draft.name)}</strong>${badge(`${draft.documents.length} chunks`,'neutral')}${badge(`${draft.cases.length} labeled questions`,'neutral')}<button class="link" id="download-benchmark">Download JSON</button></div><details><summary>Inspect evidence chunks and source locations (first 100)</summary>${draft.documents.slice(0,100).map(d=>`<div class="evidence"><strong>${esc(d.id)}</strong> <span class="mono">${esc(d.source||'')} ${esc(JSON.stringify(d.location||{}))}</span><p>${esc(d.text)}</p></div>`).join('')}</details><form id="question-form" class="question-form"><h3>Add a labeled question</h3><div class="form-grid"><label>Question ID<input id="question-id" required placeholder="q-dev-001"></label><label>Split<select id="question-split"><option>dev</option><option>test</option></select></label><label>Slice<select id="question-slice"><option>direct</option><option>paraphrase</option><option>multi-hop</option><option>adversarial</option><option>unanswerable</option></select></label><label>Relevant chunk IDs (comma separated)<input id="question-relevant" placeholder="Copy IDs from evidence; leave empty for unanswerable"></label></div><label for="question-text">Question</label><input id="question-text" required><label for="question-reference">Reference answer, independently checked against the source</label><input id="question-reference" required><button class="quiet" type="submit">＋ Add question to draft</button></form><details><summary>Edit full benchmark JSON</summary><textarea id="benchmark-editor" spellcheck="false" aria-label="Benchmark JSON">${esc(JSON.stringify(draft,null,2))}</textarea></details><div class="filters" style="margin-top:16px"><button class="primary" id="save-benchmark">Save benchmark version</button><span id="save-message" role="status"></span></div>`;}
 const sampleRecords=[{case_id:'external-q1',question:'What is the annual leave entitlement?',response:'24 days per calendar year. [leave-policy-1]',contexts:[{id:'leave-policy-1',text:'Annual leave entitlement is 24 days per calendar year.',source:'policy.md'}],reference:'24 days per calendar year.',relevant_ids:['leave-policy-1'],slice:'direct',latency_ms:120}];
+function apiConnector(){return panel('Connect through the API','Save labels once. Your project sends only its actual predictions.',`<div class="panel-body prose"><p>1. Save a labeled benchmark in Run experiments, using your own pipeline's chunk IDs. Do not launch the built-in pipeline.</p><p>2. Choose that benchmark below and generate a Python HTTP example. No Observatory package installation is needed in your project.</p><div class="form-grid"><label>Saved benchmark<select id="connect-dataset">${datasetOptions(draftId)}</select></label><label>Question split<select id="connect-split"><option>test</option><option>dev</option></select></label><label>Project / corpus version<input id="connect-project" value="my-rag-corpus-v1" required></label></div><button class="primary" id="generate-connector">Generate API example</button><div id="connect-message" role="status"></div><div id="connect-example" hidden><p>3. Replace the <code>predict(question)</code> function with your own pipeline call. Return its answer and retrieved chunks in rank order, with stable IDs matching the labels. Run this code in your project's environment on this machine.</p><button class="quiet" id="copy-connector">Copy Python code</button><pre id="connect-code"></pre><p>The API requires one prediction for every question in the selected split. It never runs Observatory's retriever or generator. A job ID means accepted, not passed; inspect the results after completion.</p></div><p>This is a loopback-only connection, not a public ingestion endpoint. The script obtains a fresh local session token; no token is embedded in the example. Labels are excluded from the questions endpoint, but remain accessible to trusted local clients through the full benchmark API.</p></div>`);}
+function connectorCode(baseUrl,datasetId,split,project){return `import json
+import time
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+BASE_URL = ${JSON.stringify(baseUrl)}
+DATASET_ID = ${JSON.stringify(datasetId)}
+SPLIT = ${JSON.stringify(split)}
+PROJECT = ${JSON.stringify(project)}
+
+
+def predict(question):
+    # Replace this function with YOUR pipeline call.
+    # Return {"response": answer, "contexts": [{"id": chunk_id, "text": text}]}
+    # Include the actual retrieved chunks, not the gold evidence list.
+    raise NotImplementedError("Connect your RAG pipeline here")
+
+
+def api(method, path, payload=None, token=None):
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["X-Observatory-Token"] = token
+    body = json.dumps(payload, allow_nan=False).encode() if payload is not None else None
+    try:
+        with urlopen(Request(BASE_URL + path, body, headers, method=method), timeout=60) as response:
+            return json.load(response)
+    except HTTPError as error:
+        raise RuntimeError(f"Observatory HTTP {error.code}: {error.read().decode()}") from error
+
+
+token = api("GET", "/api/session")["token"]
+cases = api("GET", "/api/datasets/" + DATASET_ID + "/questions?split=" + SPLIT)["cases"]
+predictions = []
+for case in cases:
+    start = time.perf_counter()
+    result = predict(case["question"])
+    predictions.append({
+        "case_id": case["id"],
+        "response": result["response"],
+        "contexts": result["contexts"],
+        "latency_ms": (time.perf_counter() - start) * 1000,
+    })
+
+job = api("POST", "/api/predictions", {
+    "project": PROJECT,
+    "dataset_id": DATASET_ID,
+    "split": SPLIT,
+    "predictions": predictions,
+    "pipeline_config": {"version": "baseline"},
+    "ragas": False,
+    "mlflow": False,
+}, token)
+print("Accepted job:", job["id"])
+print("Open Observatory > Integrations > Recent jobs to inspect results.")
+print("Or poll:", BASE_URL + "/api/jobs/" + job["id"])
+`;}
+function bindConnector(){
+ if(!$('#generate-connector'))return;
+ $('#generate-connector').onclick=async()=>{try{
+   const datasetId=$('#connect-dataset').value,split=$('#connect-split').value,project=$('#connect-project').value.trim();
+   if(!project)throw Error('Enter a project / corpus version.');
+   const result=await api('/api/datasets/'+encodeURIComponent(datasetId)+'/questions?split='+split);
+   $('#connect-code').textContent=connectorCode(window.location.origin,datasetId,split,project);
+   $('#connect-example').hidden=false;
+   message('#connect-message',`${result.cases.length} questions selected. Only IDs and questions are sent to your pipeline; evaluation labels stay in Observatory.`);
+ }catch(e){$('#connect-example').hidden=true;message('#connect-message',e.message,true);}};
+ ['#connect-dataset','#connect-split','#connect-project'].forEach(s=>$(s).onchange=()=>{$('#connect-example').hidden=true;message('#connect-message','Settings changed. Generate a new example.');});
+ $('#copy-connector').onclick=async()=>{try{await navigator.clipboard.writeText($('#connect-code').textContent);message('#connect-message','Python API example copied. Replace predict(question) before running it.');}catch(e){message('#connect-message','Could not copy: '+e.message+'. Select and copy the code manually.',true);}};
+}
 function integration(){return title('CONNECT YOUR PROJECT','Keep your pipeline. Evaluate its outputs.','Use the Python client or JSON API with LangChain, LlamaIndex, custom Python, or any system that returns an answer and retrieved contexts.')+
+ apiConnector()+
  `<div class="notice"><span><strong>External evaluation</strong> · Your project runs retrieval and generation. Observatory evaluates the supplied outputs. Original internal spans are not reconstructed.</span></div><div class="grid-2">${panel('Python integration','Install this project into your existing virtual environment using pip install -e PATH.',`<div class="panel-body prose"><pre>from observatory.client import ObservatoryClient\n\nclient = ObservatoryClient("http://127.0.0.1:8000")\njob = client.evaluate(\n    project="support-rag-v1",\n    records=records,  # schema shown on the right\n    pipeline_config={"retriever": "your-retriever"},\n    ragas=False,\n    mlflow=False,\n)\nprint(client.wait(job["id"]))</pre><p>Use <code>evaluate_pipeline(project, benchmark, pipeline)</code> to run a callback locally on labeled questions. The callback receives only the question and returns <code>{response, contexts}</code>.</p><p>REST: <code>POST /api/evaluations</code> returns a job ID. Poll <code>GET /api/jobs/ID</code>. The client bootstraps the local session token automatically.</p><p>This service listens on loopback. Its session token prevents cross-site writes; it is not user authentication or a remotely deployable security model.</p><p>Use stable context IDs matching your gold labels. Version your source corpus in <code>project</code> when it changes. Supplied pipeline latency is retained separately from measured evaluation time.</p></div>`)}${panel('Submit existing outputs','Paste a JSON array, or import JSON/JSONL exported by your application.',`<div class="panel-body"><form id="external-form"><label for="external-project">Project / corpus version</label><input id="external-project" value="my-existing-rag-v1" required><label for="external-file">Import saved records (optional)</label><input id="external-file" type="file" accept=".json,.jsonl"><label for="external-records">Evaluation records</label><textarea id="external-records" spellcheck="false" required>${esc(JSON.stringify(sampleRecords,null,2))}</textarea>${integrationOptions('external')}<button class="primary" type="submit">Evaluate supplied outputs →</button><div id="external-message" role="status"></div></form></div>`)}</div>`+panel('Recent jobs','Completed evaluations appear in Experiments and Trace explorer.',`<div id="job-list" class="panel-body">Loading jobs…</div>`);}
 function presentContextNotes(){const r=selectedRun();if(!r)return;if(view==='methodology'){const p=document.querySelector('.method-grid .panel .prose p');if(p)p.textContent=r.config.mode==='external'?'This run evaluates supplied predictions from the caller’s pipeline. Observatory did not build or invoke its retriever.':`Compare TF-IDF cosine, BM25 (k₁=1.5, b=0.75), and reciprocal rank fusion (constant 60). Index statistics are fitted only on the selected evidence corpus (${r.dataset?.documents??16} chunks), without evaluation labels.`;}if(view==='traces'&&r.config.mode==='external'){const note=document.querySelector('.panel-head p');if(note)note.textContent=`${traces.length} evaluation records · displayed durations measure evaluation only; original pipeline timings are caller-reported separately`;const headers=document.querySelectorAll('th');if(headers[3])headers[3].textContent='Evaluation duration';}}
 function message(id,text,error=false){const target=$(id);if(target)target.innerHTML=`<p class="${error?'error-message':'page-note'}">${esc(text)}</p>`;}

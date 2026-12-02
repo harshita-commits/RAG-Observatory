@@ -6,7 +6,7 @@ import platform
 import re
 import uuid
 from datetime import datetime, timezone
-from .benchmark import required_text
+from .benchmark import required_text, validate
 from .experiment import summarize, code_fingerprint
 from .statistics import retrieval_metrics, lexical_f1, quantile
 from .telemetry import Trace
@@ -38,6 +38,42 @@ def validate_records(records):
         if "latency_ms" in row and (isinstance(row["latency_ms"], bool) or not isinstance(row["latency_ms"], (int, float)) or not math.isfinite(row["latency_ms"]) or row["latency_ms"] < 0):
             raise ValueError("latency_ms must be a finite, nonnegative number")
     return records
+
+
+def benchmark_cases(benchmark, split):
+    validate(benchmark)
+    if split not in ("dev", "test"):
+        raise ValueError("split must be dev or test")
+    selected = [case for case in benchmark["cases"] if case["split"] == split]
+    if not 1 <= len(selected) <= 500:
+        raise ValueError("Selected split must contain between 1 and 500 labeled questions")
+    return selected
+
+
+def prediction_records(benchmark, split, predictions):
+    """Join caller predictions to saved labels without exposing labels to generation."""
+    selected = benchmark_cases(benchmark, split)
+    if not isinstance(predictions, list) or not 1 <= len(predictions) <= 500:
+        raise ValueError("Provide between 1 and 500 predictions")
+    cases = {case["id"]: case for case in selected}
+    seen, records = set(), []
+    for prediction in predictions:
+        if not isinstance(prediction, dict):
+            raise ValueError("Each prediction must be an object")
+        identifier = required_text(prediction, "case_id")
+        if identifier in seen:
+            raise ValueError("Duplicate case_id")
+        if identifier not in cases:
+            raise ValueError(f"Unknown case_id for selected split: {identifier}")
+        if set(prediction) - {"case_id", "response", "contexts", "latency_ms"}:
+            raise ValueError("Predictions accept only case_id, response, contexts and optional latency_ms; labels come from the saved benchmark")
+        seen.add(identifier)
+        case = cases[identifier]
+        records.append({**prediction, **{key: case[key] for key in ("question", "reference", "relevant_ids", "slice")}})
+    if seen != set(cases):
+        raise ValueError("Submit exactly one prediction for every question in the selected split; missing case_ids: " +
+                         ", ".join(sorted(set(cases) - seen)))
+    return validate_records(records)
 
 
 def evaluate_external(store, project, records, pipeline_config=None, use_ragas=False, use_mlflow=False, progress=None):

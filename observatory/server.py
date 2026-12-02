@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlparse
 from .benchmark import load, validate
 from .documents import FORMATS, chunks_from_files
 from .experiment import compare, drift_report
+from .external import benchmark_cases
 from .jobs import Jobs
 from .providers import capabilities
 
@@ -53,6 +54,12 @@ def create_server(store, port=8000, start_worker=True):
                     value = store.trace(parsed.path.rsplit("/", 1)[-1])
                     self.respond(value or {"error": "Trace not found"}, 200 if value else 404)
                 elif parsed.path == "/api/datasets": self.respond(store.benchmarks())
+                elif parsed.path.startswith("/api/datasets/") and parsed.path.endswith("/questions"):
+                    identifier = parsed.path.split("/")[-2]
+                    split = query.get("split", ["test"])[0]
+                    selected = benchmark_cases(store.benchmark(identifier), split)
+                    self.respond({"dataset_id": identifier, "split": split,
+                                  "cases": [{"id": case["id"], "question": case["question"]} for case in selected]})
                 elif parsed.path.startswith("/api/datasets/"): self.respond(store.benchmark(parsed.path.rsplit("/", 1)[-1]))
                 elif parsed.path == "/api/jobs": self.respond(store.jobs())
                 elif parsed.path.startswith("/api/jobs/"): self.respond(store.job(parsed.path.rsplit("/", 1)[-1]))
@@ -103,6 +110,7 @@ def create_server(store, port=8000, start_worker=True):
                     self.respond({"id": store.register_benchmark(benchmark), "benchmark": benchmark}, 201)
                 elif route == "/api/experiments": self.respond(jobs.submit_experiment(data), 202)
                 elif route == "/api/evaluations": self.respond(jobs.submit_external(data), 202)
+                elif route == "/api/predictions": self.respond(jobs.submit_predictions(data), 202)
                 else: self.respond({"error": "Not found"}, 404)
             except PermissionError as exc: self.respond({"error": str(exc)}, 403)
             except KeyError as exc: self.respond({"error": str(exc)}, 404)

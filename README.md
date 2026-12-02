@@ -212,6 +212,21 @@ Use dev to select settings, then evaluate the chosen configuration on held-out t
 
 ## Integrate with an existing project
 
+**Easiest API connection:** save a labeled benchmark using your application's
+chunk IDs, then open **Integrations → Connect through the API**. Select the
+benchmark/split and generate a copyable Python HTTP example. Replace its
+`predict(question)` function with your own pipeline call; no Observatory package
+installation is needed in your application's environment.
+
+Your project fetches question IDs/text from
+`GET /api/datasets/{id}/questions?split=test`, then sends just
+`{case_id, response, contexts, latency_ms?}` predictions to
+`POST /api/predictions`. Observatory attaches the saved evaluation labels and
+evaluates your real outputs, without running its built-in RAG pipeline.
+Submit every question in the selected split; incomplete batches fail explicitly.
+See the [step-by-step API connection guide](docs/INTEGRATION.md#recommended-your-project-calls-observatory)
+for the payload, local session token and result polling.
+
 Use **Integrations** in the dashboard to submit a JSON array or JSONL file containing answers and contexts your project already generated. This does not replace your retriever or model provider.
 
 For Python projects, install this local package in their environment:
