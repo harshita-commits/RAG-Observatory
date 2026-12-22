@@ -20,6 +20,8 @@ class Store:
             db.execute("CREATE TABLE IF NOT EXISTS benchmarks (id TEXT PRIMARY KEY, name TEXT, created_at TEXT, payload TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, status TEXT, created_at TEXT, payload TEXT)")
             db.execute("CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, created_at)")
+            db.execute("CREATE TABLE IF NOT EXISTS application_traces (id TEXT PRIMARY KEY, started_at TEXT, payload TEXT)")
+            db.execute("CREATE INDEX IF NOT EXISTS application_traces_started ON application_traces(started_at DESC)")
 
     @contextmanager
     def connect(self):
@@ -54,6 +56,24 @@ class Store:
     def trace(self, trace_id):
         with self.connect() as db:
             row = db.execute("SELECT payload FROM traces WHERE id=?", (trace_id,)).fetchone()
+            return json.loads(row[0]) if row else None
+
+    def save_application_trace(self, trace):
+        from .application_traces import validate_application_trace
+        validate_application_trace(trace)
+        with self.connect() as db:
+            db.execute("INSERT INTO application_traces VALUES (?, ?, ?)",
+                       (trace["id"], trace["started_at"], json.dumps(trace, allow_nan=False)))
+
+    def application_traces(self, limit=100, offset=0):
+        with self.connect() as db:
+            rows = db.execute("SELECT payload FROM application_traces ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?", (limit, offset))
+            return [{k: trace[k] for k in ("id", "project", "name", "started_at", "duration_ms", "status")}
+                    for row in rows for trace in [json.loads(row[0])]]
+
+    def application_trace(self, identifier):
+        with self.connect() as db:
+            row = db.execute("SELECT payload FROM application_traces WHERE id=?", (identifier,)).fetchone()
             return json.loads(row[0]) if row else None
 
     def register_benchmark(self, data):

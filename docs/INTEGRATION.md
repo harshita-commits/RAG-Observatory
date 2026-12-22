@@ -8,7 +8,27 @@ Observatory can evaluate outputs your project already generated. You keep your r
 2. **Python SDK:** `ObservatoryClient.evaluate(...)` submits existing predictions; `evaluate_pipeline(...)` executes your callback in your application process and submits the resulting predictions.
 3. **HTTP:** `POST /api/evaluations` accepts the same data contract from any language.
 
-These are batch evaluation paths. They do not attach a live observer automatically to an existing deployment or reconstruct internal source spans.
+These are batch evaluation paths. They do not attach a live observer automatically to an existing deployment or reconstruct internal source spans. For explicitly instrumented Python applications, the separate application tracing flow below captures the original stages.
+
+## Application tracing
+
+With the dashboard running, execute `python -m examples.trace_application` from the repository root and inspect **Application traces**. Use `--capture-content` only for approved data; the example uses synthetic content. The SDK's `ApplicationTracer` works with explicitly instrumented Python functions; it does not automatically instrument frameworks or discover uninstrumented stages.
+
+Each trace has a project, developer-supplied request name, ID, start time, duration, status and up to 100 ordered spans with parent IDs, timing and status. Spans optionally contain a count and explicitly recorded `question`, `context`, `prompt` or `answer` text. Application exceptions propagate unchanged; exception type, not exception message, is captured. Content capture is disabled by default, but names are always recorded, so never put user data or secrets in project, request or span names.
+
+`capture_content=True` allows `span.record_content(field, text)` to send explicitly supplied content. Each content value must be a string of at most 20,000 characters; invalid values raise `ValueError`. This content is not comprehensively redacted and is retained in the local database. No original application content is sent to RAGAS or MLflow by this tracing flow. Only use approved data. This is separate from the existing evaluation flow, which has its own data-retention and provider-sharing behavior.
+
+The SDK delivers completed traces through a bounded, in-memory background queue. Queue overflow, oversized traces, and delivery errors are logged and counted. Additional spans beyond the 100-span limit are omitted, and the trace is marked truncated. `flush()` and `close()` return whether the queue drained; check `delivery_stats["failed"]` and `delivery_stats["dropped"]` to determine whether deliveries failed. There is no durable retry or guarantee of delivery on process exit. Create one tracer per application process, and close it on shutdown after active requests finish; a trace completed after closing is dropped. Use a separate trace for each request. Do not share a single trace across concurrent threads or asynchronous tasks; concurrent traces can share a tracer. The SDK supports loopback HTTP only; it is not a remote collector or authentication mechanism.
+
+For direct local HTTP integrations, fetch the token from `GET /api/session?token_only=1` and send it as `X-Observatory-Token` on POST requests. The token-only endpoint does not check model-provider capabilities.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | `/api/application-traces` | Store one validated, completed version-1 trace; maximum 256 KiB |
+| GET | `/api/application-traces?limit=100&offset=0` | List trace metadata; maximum page size 200 |
+| GET | `/api/application-traces/{id}` | Read the full stored trace |
+
+The SDK emits the contract; see `observatory/application_traces.py` for its accepted fields. These traces are separate from experiment runs, contain no quality score, and do not require labeled questions. The dashboard displays the latest 100; API clients can paginate. Correlating traces with labeled tests, framework adapters, multi-user access, retention controls, and distributed ingestion are not implemented.
 
 ## Recommended: your project calls Observatory
 

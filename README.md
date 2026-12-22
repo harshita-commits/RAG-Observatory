@@ -6,9 +6,9 @@ The project measures which configuration works on a labeled question set and hel
 
 ## Run the complete stack with Docker (local Llama)
 
-Requirements: Docker Desktop running Linux containers, Docker Compose, internet for the first image/model downloads, and enough disk/RAM for the model. This setup uses CPU inference and Llama 3.2 3B as a practical starting point for a 16 GB laptop. Docker Desktop currently has about 8 GB available on the verified machine. GPU acceleration is not enabled by default.
+Requirements: Docker Desktop running Linux containers, Docker Compose, internet for the first image/model downloads, and enough disk/RAM for the model. `compose.yaml` enables NVIDIA GPU passthrough (`driver: nvidia`) for the `ollama` service (`OLLAMA_MAX_LOADED_MODELS=1` and `LLAMA_ARG_FIT_TARGET=1150` tuned for 4 GB VRAM GPUs); remove the `deploy.resources.reservations.devices` block in `compose.yaml` on CPU-only machines.
 
-Run these commands **from the `rag-observatory` directory**. Stop native dashboard/MLflow processes occupying ports 8000/5000 first.
+Run these commands **from the `rag-observatory` directory**. Stop native dashboard/MLflow/Ollama processes occupying ports 8000/5000/11434 first.
 
 ```powershell
 .\docker.ps1 up -d --build
@@ -39,7 +39,7 @@ flowchart LR
     API --> MLflow[MLflow on localhost:5000]
 ```
 
-The application image is **`rag-observatory:local`**, built from this folder's Dockerfile. Compose runs three services: dashboard, MLflow and Ollama. The app and MLflow run as a non-root user. Only dashboard/MLflow ports are published, both on `127.0.0.1`; Ollama is reached through the private Compose network. This remains a single-user development workbench with one worker and SQLite; containers do not make it a distributed service or add authentication.
+The application image is **`rag-observatory:local`**, built from this folder's Dockerfile. Compose runs three services: dashboard, MLflow and Ollama. The app and MLflow run as a non-root user. All three ports are published only on `127.0.0.1`: a host notebook can use Ollama at `http://127.0.0.1:11434`, while containers use `http://ollama:11434` on the Compose network. This remains a single-user development workbench with one worker and SQLite; containers do not make it a distributed service or add authentication.
 
 Three named volumes persist Observatory runs/uploads, MLflow metadata/artifacts and Ollama model weights. They are separate from the existing native `artifacts/` folder, which remains untouched. Upload documents again in the Docker dashboard if needed. The build context excludes native artifacts, credentials and the virtual environment; private uploaded documents are not baked into the image.
 
@@ -115,6 +115,36 @@ The launch scripts use the project environment and UTF-8 mode. Environment activ
 For a first check without an API key: select **Example leave policy**, use **BM25**, **top-k 1**, **dev**, **Offline extractive baseline**, enable **MLflow tracking**, and click **Run experiment**. Its completed result appears in Observatory; its tracking data appears under the `rag-observatory` MLflow experiment. Inspect **Traces** for the span tree. Standard experiment Runs are also available through MLflow's model-training view; this project does not submit MLflow-native GenAI evaluation jobs.
 
 To stop a service, press `Ctrl+C` in its terminal. Let active experiments finish before restarting. After a dashboard restart, save/download any unsaved benchmark draft before refreshing the browser, and initialize a new SDK client to obtain the new local session token.
+
+## Trace an existing Python application
+
+Application tracing records stages from your own pipeline without a benchmark or model-provider account. Start the dashboard in one terminal (`python -m observatory serve`), then from the repository root in another terminal run:
+
+```powershell
+python -m examples.trace_application
+```
+
+Open **Application traces**, refresh, and inspect the `example-app` request. The example uses synthetic documents and a simple generator; replace those functions with your own application calls. No retrieval or generation is performed by Observatory.
+
+```python
+from observatory.tracing import ApplicationTracer
+
+tracer = ApplicationTracer("my-app")  # create once, not per request
+try:
+    with tracer.trace("answer-question") as trace:
+        with trace.span("retrieval") as span:
+            documents = my_retriever(question)
+            span.record_count(len(documents))
+        with trace.span("generation"):
+            answer = my_generator(question, documents)
+finally:
+    tracer.close()  # flush pending traces during application shutdown
+    print(tracer.delivery_stats)
+```
+
+Only the stages you instrument are visible. By default, no question, context, prompt or answer text is captured. For approved data only, initialize with `capture_content=True` and explicitly call `span.record_content("question"|"context"|"prompt"|"answer", text)`. The example's `--capture-content` option demonstrates this with synthetic data. This opt-in stores the supplied text locally; it does not guarantee PII or secret removal. Project and stage names are always stored, so keep sensitive data out of them.
+
+The SDK uses a bounded background queue; failures and dropped traces are logged and counted in `delivery_stats` and do not prevent an application answer. `flush(timeout=5)` and `close(timeout=5)` return whether pending deliveries finished, not whether they succeeded; check `delivery_stats` for failures. Delivery is best effort, not durable: process termination or collector outages can lose traces. The default queue holds 128 traces; each trace is limited to 100 spans and 256 KiB. Tracing is local-only, and the dashboard's session token is not user authentication. See [integration details](docs/INTEGRATION.md#application-tracing) for the HTTP contract and limitations.
 
 ## Dashboard workflow
 
@@ -385,7 +415,7 @@ This writes `artifacts/scale-benchmark.json`. It measures in-memory retrieval on
 .\.venv\Scripts\python.exe -m pytest tests -q
 ```
 
-The **41-test suite** covers numerical formulas, optimized/full-scan score parity, paired comparisons, provenance, custom labels, actual optional document parsers, HTTP security/validation, asynchronous jobs/recovery/backpressure, SDK integration, external evaluation, provider readiness, native Ollama token usage and Windows UTF-8 console output. The Windows-only console test skips on Linux; parser tests skip if their optional libraries are absent. Unit-level provider/MLflow contracts use fakes. Real local provider verification uses `examples/smoke_local.py`; hosted generation and RAGAS scoring have not been tested with paid provider calls.
+The test suite covers numerical formulas, optimized/full-scan score parity, paired comparisons, provenance, custom labels, actual optional document parsers, HTTP security/validation, asynchronous jobs/recovery/backpressure, application tracing, SDK integration, external evaluation, provider readiness, native Ollama token usage and Windows UTF-8 console output. The Windows-only console test skips on Linux; parser tests skip if their optional libraries are absent. Unit-level provider/MLflow contracts use fakes. Real local provider verification uses `examples/smoke_local.py`; hosted generation and RAGAS scoring have not been tested with paid provider calls.
 
 ## Troubleshooting
 

@@ -14,6 +14,7 @@ from observatory.external import evaluate_external
 from observatory.jobs import Jobs
 from observatory.server import create_server
 from observatory.store import Store
+from observatory.tracing import ApplicationTracer
 
 EXAMPLE = Path(__file__).resolve().parents[1]/"examples"/"benchmark.json"
 
@@ -197,6 +198,154 @@ class ServiceTests(unittest.TestCase):
         self.store.recover_jobs()
         self.assertEqual(self.store.job(claimed["id"])["status"], "INTERRUPTED")
         self.assertEqual(sum(j["status"] == "QUEUED" for j in self.store.jobs()), 7)
+
+    def test_application_trace_without_benchmark_and_content_is_opt_in(self):
+        tracer = ApplicationTracer("example", self.base)
+        try:
+            with tracer.trace("answer") as trace:
+                with trace.span("retrieval") as span:
+                    span.record_count(2)
+                    span.record_content("context", "private context")
+                    with trace.span("nested"):
+                        pass
+                with trace.span("generation") as span:
+                    span.record_content("answer", "private answer")
+            self.assertTrue(tracer.flush())
+            self.assertEqual(tracer.delivery_stats, {"pending": 0, "dropped": 0, "failed": 0})
+            saved = self.store.application_trace(trace.id)
+            self.assertEqual(self.store.runs(), [])
+            self.assertEqual([s["name"] for s in saved["spans"]], ["retrieval", "nested", "generation"])
+            self.assertEqual(saved["spans"][1]["parent_id"], saved["spans"][0]["id"])
+            self.assertEqual(saved["spans"][0]["count"], 2)
+            self.assertNotIn("private", json.dumps(saved))
+            self.assertEqual(self.client._request("GET", "/api/application-traces")[0]["id"], trace.id)
+            self.assertEqual(self.client._request("GET", "/api/application-traces/" + trace.id), saved)
+        finally:
+            tracer.close()
+
+        tracer = ApplicationTracer("example", self.base, capture_content=True)
+        try:
+            with tracer.trace("answer") as captured:
+                with captured.span("retrieval") as span:
+                    span.record_content("context", "approved context")
+            self.assertTrue(tracer.flush())
+            self.assertEqual(self.store.application_trace(captured.id)["spans"][0]["content"]["context"], "approved context")
+        finally:
+            tracer.close()
+
+    def test_application_trace_records_error_without_changing_exception(self):
+        tracer = ApplicationTracer("example", self.base)
+        try:
+            with self.assertRaisesRegex(RuntimeError, "private failure"):
+                with tracer.trace("answer") as trace:
+                    with trace.span("generation"):
+                        raise RuntimeError("private failure")
+            self.assertTrue(tracer.flush())
+            saved = self.store.application_trace(trace.id)
+            self.assertEqual(saved["status"], "ERROR")
+            self.assertEqual(saved["spans"][0]["error_type"], "RuntimeError")
+            self.assertNotIn("private failure", json.dumps(saved))
+        finally:
+            tracer.close()
+
+    def test_application_trace_collector_rejects_bad_requests(self):
+        with self.assertRaises(HTTPError) as error:
+            urlopen(Request(self.base + "/api/application-traces", b"{}", {"Content-Type": "application/json"}), timeout=5)
+        self.assertEqual(error.exception.code, 403)
+        error.exception.close()
+        with self.assertRaises(ValueError):
+            self.client._request("POST", "/api/application-traces", {"question": "not a trace"})
+        with self.assertRaises(ValueError):
+            self.client._request("GET", "/api/application-traces/" + "a" * 32)
+        self.assertEqual(self.store.application_traces(), [])
+
+    def test_application_trace_delivery_failure_does_not_break_application(self):
+        from unittest.mock import patch
+        from urllib.error import URLError
+        tracer = ApplicationTracer("example", self.base)
+        try:
+            with patch.object(tracer, "_send", side_effect=URLError("private detail")):
+                with self.assertLogs("observatory.tracing", level="WARNING") as logs:
+                    with tracer.trace("answer") as trace:
+                        with trace.span("generation"):
+                            answer = "application result"
+                    self.assertTrue(tracer.flush())
+            self.assertEqual(answer, "application result")
+            self.assertEqual(tracer.delivery_stats["failed"], 1)
+            self.assertNotIn("private detail", str(logs.output))
+        finally:
+            tracer.close()
+
+    def test_application_trace_refreshes_stale_token_and_truncates(self):
+        tracer = ApplicationTracer("example", self.base)
+        tracer._token = "stale"
+        try:
+            with self.assertLogs("observatory.tracing", level="WARNING"):
+                with tracer.trace("answer") as trace:
+                    for _ in range(101):
+                        with trace.span("retrieval") as span:
+                            span.record_count(1)
+            self.assertTrue(tracer.flush())
+            self.assertEqual(tracer.delivery_stats["failed"], 0)
+            saved = self.store.application_trace(trace.id)
+            self.assertTrue(saved["truncated"])
+            self.assertEqual(len(saved["spans"]), 100)
+        finally:
+            tracer.close()
+
+    def test_trace_example_delivers_without_experiment(self):
+        import sys
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        from examples.trace_application import main
+        output = io.StringIO()
+        with patch.object(sys, "argv", ["example", "--url", self.base]), redirect_stdout(output):
+            main()
+        self.assertIn("Trace delivered", output.getvalue())
+        self.assertEqual(self.store.runs(), [])
+        self.assertEqual(self.store.application_traces()[0]["project"], "example-app")
+
+    def test_application_tracing_does_not_query_model_capabilities(self):
+        from unittest.mock import patch
+        tracer = ApplicationTracer("example", self.base)
+        try:
+            with patch("observatory.server.capabilities", side_effect=AssertionError("unexpected provider probe")):
+                with tracer.trace("answer"):
+                    pass
+                self.assertTrue(tracer.flush())
+            self.assertEqual(tracer.delivery_stats["failed"], 0)
+        finally:
+            tracer.close()
+
+    def test_application_tracing_drops_oversized_and_full_queue(self):
+        from unittest.mock import patch
+        started, release = threading.Event(), threading.Event()
+        tracer = ApplicationTracer("example", self.base, capture_content=True, queue_size=1)
+        def wait_for_release(payload):
+            started.set()
+            release.wait(5)
+        try:
+            with self.assertLogs("observatory.tracing", level="WARNING") as logs:
+                with tracer.trace("oversized") as trace:
+                    for _ in range(14):
+                        with trace.span("retrieval") as span:
+                            span.record_content("context", "x" * 20000)
+                with patch.object(tracer, "_send", side_effect=wait_for_release):
+                    with tracer.trace("first"):
+                        pass
+                    self.assertTrue(started.wait(2))
+                    with tracer.trace("second"):
+                        pass
+                    with tracer.trace("queue-full"):
+                        pass
+                    release.set()
+                    self.assertTrue(tracer.flush())
+            self.assertEqual(tracer.delivery_stats["dropped"], 2)
+            self.assertIn("size limit", str(logs.output))
+            self.assertIn("queue is full", str(logs.output))
+        finally:
+            release.set()
+            tracer.close()
 
 
 if __name__ == "__main__": unittest.main()

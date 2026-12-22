@@ -9,6 +9,7 @@ import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+from .application_traces import MAX_TRACE_BYTES, validate_application_trace
 from .benchmark import load, validate
 from .documents import FORMATS, chunks_from_files
 from .experiment import compare, drift_report
@@ -45,11 +46,18 @@ def create_server(store, port=8000, start_worker=True):
                     if not 0 <= value <= maximum: raise ValueError(f"Invalid {key}")
                     return value
                 if parsed.path == "/api/session":
-                    self.respond({"token": token, "formats": sorted(FORMATS), "limits": {"file_mib": 10, "total_upload_mib": 20, "chunks": 10000, "cases_per_job": 500, "pending_jobs": 8, "workers": 1},
+                    if query.get("token_only") == ["1"]:
+                        self.respond({"token": token})
+                    else:
+                        self.respond({"token": token, "formats": sorted(FORMATS), "limits": {"file_mib": 10, "total_upload_mib": 20, "chunks": 10000, "cases_per_job": 500, "pending_jobs": 8, "workers": 1},
                                   "capabilities": {**capabilities(), "openai_key_configured": bool(os.environ.get("OPENAI_API_KEY")),
                                   **{module: importlib.util.find_spec(module) is not None for module in ("mlflow", "ragas", "openai", "pypdf", "docx", "pptx", "openpyxl")}}})
                 elif parsed.path == "/api/runs": self.respond(store.runs(number("limit", 100, 200), number("offset", 0, 10000000)))
                 elif parsed.path == "/api/traces": self.respond(store.traces(query.get("run", [""])[0], number("limit", 100, 200), number("offset", 0, 10000000)))
+                elif parsed.path == "/api/application-traces": self.respond(store.application_traces(number("limit", 100, 200), number("offset", 0, 10000000)))
+                elif parsed.path.startswith("/api/application-traces/"):
+                    value = store.application_trace(parsed.path.rsplit("/", 1)[-1])
+                    self.respond(value or {"error": "Application trace not found"}, 200 if value else 404)
                 elif parsed.path.startswith("/api/trace/"):
                     value = store.trace(parsed.path.rsplit("/", 1)[-1])
                     self.respond(value or {"error": "Trace not found"}, 200 if value else 404)
@@ -89,10 +97,12 @@ def create_server(store, port=8000, start_worker=True):
                 if self.headers.get_content_type() != "application/json": raise ValueError("Use Content-Type: application/json")
                 length = int(self.headers.get("Content-Length", "0"))
                 if not 0 < length <= MAX_BODY: raise OverflowError("Request body must be between 1 byte and 30 MiB")
+                route = urlparse(self.path).path
+                if route == "/api/application-traces" and length > MAX_TRACE_BYTES:
+                    raise ValueError("Application trace exceeds 256 KiB")
                 def invalid_constant(value): raise ValueError(f"Non-finite JSON number: {value}")
                 data = json.loads(self.rfile.read(length), parse_constant=invalid_constant)
                 if not isinstance(data, dict): raise ValueError("JSON body must be an object")
-                route = urlparse(self.path).path
                 if route == "/api/datasets":
                     validate(data, require_cases=False)
                     if len(data["documents"]) > 10000 or len(data["cases"]) > 1000: raise ValueError("Local dataset limits: 10,000 chunks and 1,000 labeled cases")
@@ -111,6 +121,10 @@ def create_server(store, port=8000, start_worker=True):
                 elif route == "/api/experiments": self.respond(jobs.submit_experiment(data), 202)
                 elif route == "/api/evaluations": self.respond(jobs.submit_external(data), 202)
                 elif route == "/api/predictions": self.respond(jobs.submit_predictions(data), 202)
+                elif route == "/api/application-traces":
+                    validate_application_trace(data)
+                    store.save_application_trace(data)
+                    self.respond({"id": data["id"]}, 201)
                 else: self.respond({"error": "Not found"}, 404)
             except PermissionError as exc: self.respond({"error": str(exc)}, 403)
             except KeyError as exc: self.respond({"error": str(exc)}, 404)

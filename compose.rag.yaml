@@ -1,0 +1,22 @@
+name: rag-notebook
+
+services:
+  pgvector:
+    image: pgvector/pgvector:pg16
+    ports:
+      - "127.0.0.1:5433:5432"
+    environment:
+      POSTGRES_DB: rag_observatory
+      POSTGRES_USER: rag_observatory
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rag_observatory}
+    volumes:
+      - rag-pgvector-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rag_observatory -d rag_observatory"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  rag-pgvector-data:
