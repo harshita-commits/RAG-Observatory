@@ -23,7 +23,14 @@ def generate(question, documents):
             raise RuntimeError("Ollama answer exceeded the output token limit")
         answer = response["message"]["content"]
         return answer, re.findall(r"\[([A-Za-z0-9_.-]+)\]", answer), {
-            "input_tokens": response["prompt_eval_count"], "output_tokens": response["eval_count"], "model": model}
+            "input_tokens": response.get("prompt_eval_count", 0),
+            "output_tokens": response.get("eval_count", 0),
+            "model": model,
+            "provider": "ollama",
+            "provider_request_id": response.get("response_id"),
+            "finish_reason": response.get("done_reason"),
+            "latency_ms": round(response.get("total_duration", 0) / 1_000_000, 3),
+        }
     from openai import OpenAI
     response = OpenAI(max_retries=2, timeout=60).chat.completions.create(
         model=model, temperature=0,
@@ -33,7 +40,13 @@ def generate(question, documents):
     if usage is None:
         raise RuntimeError("Provider did not return token usage")
     return answer, re.findall(r"\[([A-Za-z0-9_.-]+)\]", answer), {
-        "input_tokens": usage.prompt_tokens, "output_tokens": usage.completion_tokens, "model": model}
+        "input_tokens": usage.prompt_tokens,
+        "output_tokens": usage.completion_tokens,
+        "model": model,
+        "provider": "openai",
+        "provider_request_id": getattr(response, "id", None),
+        "finish_reason": getattr(response.choices[0], "finish_reason", None),
+    }
 
 
 class RagasJudge:

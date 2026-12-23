@@ -18,6 +18,30 @@ Each trace has a project, developer-supplied request name, ID, start time, durat
 
 `capture_content=True` allows `span.record_content(field, text)` to send explicitly supplied content. Each content value must be a string of at most 20,000 characters; invalid values raise `ValueError`. This content is not comprehensively redacted and is retained in the local database. No original application content is sent to RAGAS or MLflow by this tracing flow. Only use approved data. This is separate from the existing evaluation flow, which has its own data-retention and provider-sharing behavior.
 
+A completed application trace can also contain request-level content and correlation attributes:
+
+```python
+with tracer.trace("answer-question") as trace:
+    trace.record_attribute("session_id", "session-123")
+    trace.record_attribute("correlation_id", "correlation-456")
+    trace.record_attribute("provider_request_id", "provider-request-789")
+    trace.record_content("question", question)
+    trace.record_content("prompt", prompt)
+    trace.record_content("answer", answer)
+```
+
+Record ranked chunks and provider calls to fill the same **Retrieval candidates** and **Model attempts** sections that Trace explorer shows:
+
+```python
+trace.record_candidates([
+    {"chunk_id": "policy-1", "source": "policy.pdf", "score": 0.91, "text": chunk_text},
+])
+trace.record_model_attempt("llama3.2:3b", provider="ollama", latency_ms=1200,
+                           input_tokens=850, output_tokens=64, finish_reason="stop")
+```
+
+Candidate `text` and `source` are discarded unless `capture_content=True`; `chunk_id` and `score` are always stored. Both views use one renderer, but live requests have no reference answer or quality scores because they are unlabeled.
+
 The SDK delivers completed traces through a bounded, in-memory background queue. Queue overflow, oversized traces, and delivery errors are logged and counted. Additional spans beyond the 100-span limit are omitted, and the trace is marked truncated. `flush()` and `close()` return whether the queue drained; check `delivery_stats["failed"]` and `delivery_stats["dropped"]` to determine whether deliveries failed. There is no durable retry or guarantee of delivery on process exit. Create one tracer per application process, and close it on shutdown after active requests finish; a trace completed after closing is dropped. Use a separate trace for each request. Do not share a single trace across concurrent threads or asynchronous tasks; concurrent traces can share a tracer. The SDK supports loopback HTTP only; it is not a remote collector or authentication mechanism.
 
 For direct local HTTP integrations, fetch the token from `GET /api/session?token_only=1` and send it as `X-Observatory-Token` on POST requests. The token-only endpoint does not check model-provider capabilities.

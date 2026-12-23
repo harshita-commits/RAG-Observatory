@@ -87,6 +87,10 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(trace["spans"][0]["name"], "evaluate.external")
             self.assertFalse(any(s["kind"] == "LLM" for s in trace["spans"]))
             self.assertIsNotNone(trace["source_latency_ms"])
+            self.assertEqual(trace["request_id"], trace["trace_id"])
+            self.assertIn("question", trace["content"])
+            self.assertIn("answer", trace["content"])
+            self.assertEqual(trace["request_metadata"]["source"], "external-predictions")
 
     def test_security_rejects_missing_token_and_foreign_origin(self):
         for headers in ({"Content-Type": "application/json"},
@@ -205,6 +209,8 @@ class ServiceTests(unittest.TestCase):
             with tracer.trace("answer") as trace:
                 with trace.span("retrieval") as span:
                     span.record_count(2)
+                    span.record_attribute("retriever", "bm25")
+                    span.record_metric("query_characters", 42)
                     span.record_content("context", "private context")
                     with trace.span("nested"):
                         pass
@@ -217,6 +223,8 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual([s["name"] for s in saved["spans"]], ["retrieval", "nested", "generation"])
             self.assertEqual(saved["spans"][1]["parent_id"], saved["spans"][0]["id"])
             self.assertEqual(saved["spans"][0]["count"], 2)
+            self.assertEqual(saved["spans"][0]["attributes"]["retriever"], "bm25")
+            self.assertEqual(saved["spans"][0]["metrics"]["query_characters"], 42)
             self.assertNotIn("private", json.dumps(saved))
             self.assertEqual(self.client._request("GET", "/api/application-traces")[0]["id"], trace.id)
             self.assertEqual(self.client._request("GET", "/api/application-traces/" + trace.id), saved)
@@ -226,12 +234,52 @@ class ServiceTests(unittest.TestCase):
         tracer = ApplicationTracer("example", self.base, capture_content=True)
         try:
             with tracer.trace("answer") as captured:
+                captured.record_content("question", "approved question")
+                captured.record_content("prompt", "approved prompt")
+                captured.record_content("answer", "approved answer")
+                captured.record_attribute("session_id", "session-123")
+                captured.record_attribute("correlation_id", "correlation-456")
                 with captured.span("retrieval") as span:
                     span.record_content("context", "approved context")
             self.assertTrue(tracer.flush())
-            self.assertEqual(self.store.application_trace(captured.id)["spans"][0]["content"]["context"], "approved context")
+            saved = self.store.application_trace(captured.id)
+            self.assertEqual(saved["content"]["question"], "approved question")
+            self.assertEqual(saved["content"]["prompt"], "approved prompt")
+            self.assertEqual(saved["content"]["answer"], "approved answer")
+            self.assertEqual(saved["session_id"], "session-123")
+            self.assertEqual(saved["correlation_id"], "correlation-456")
+            self.assertEqual(saved["spans"][0]["content"]["context"], "approved context")
         finally:
             tracer.close()
+
+    def test_application_trace_records_candidates_and_model_attempts(self):
+        def capture(capture_content):
+            tracer = ApplicationTracer("example", self.base, capture_content=capture_content)
+            try:
+                with tracer.trace("answer") as trace:
+                    trace.record_candidates([
+                        {"chunk_id": "c1", "score": -0.5, "source": "private.pdf", "text": "private\n\nparagraphs"},
+                        {"chunk_id": "c2"}])
+                    trace.record_model_attempt("m", status="ERROR", provider="ollama")
+                    trace.record_model_attempt("m", input_tokens=7, output_tokens=None, finish_reason="stop")
+                    with self.assertRaises(ValueError):
+                        trace.record_model_attempt("m", api_key="x")
+                    with self.assertRaises(ValueError):
+                        trace.record_candidates([{"chunk_id": "c1", "score": float("nan")}])
+                self.assertTrue(tracer.flush())
+                self.assertEqual(tracer.delivery_stats["failed"], 0)
+                return self.store.application_trace(trace.id)
+            finally:
+                tracer.close()
+
+        saved = capture(True)
+        self.assertEqual([c["rank"] for c in saved["retrieval_candidates"]], [1, 2])
+        self.assertEqual(saved["retrieval_candidates"][0]["text"], "private\n\nparagraphs")
+        self.assertEqual([(a["attempt"], a["status"]) for a in saved["model_attempts"]], [(1, "ERROR"), (2, "OK")])
+        self.assertEqual(saved["model_attempts"][1]["input_tokens"], 7)
+        redacted = capture(False)
+        self.assertEqual(redacted["retrieval_candidates"][0]["score"], -0.5)
+        self.assertNotIn("private", json.dumps(redacted))
 
     def test_application_trace_records_error_without_changing_exception(self):
         tracer = ApplicationTracer("example", self.base)

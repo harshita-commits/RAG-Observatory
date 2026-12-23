@@ -112,6 +112,18 @@ def evaluate_external(store, project, records, pipeline_config=None, use_ragas=F
             result = {"trace_id": trace.id, "case_id": row["case_id"], "question": row["question"], "slice": row["slice"],
                       "reference": row["reference"], "relevant_ids": row["relevant_ids"], "answer": row["response"],
                       "retrieved": row["contexts"], "citations": citations, "status": "OK", "flags": [], "metrics": {},
+                      "request_id": trace.id,
+                      "content": {"question": row["question"], "reference_answer": row["reference"],
+                                  "retrieved_context": "\n\n".join(f"[{c['id']}] {c['text']}" for c in row["contexts"]),
+                                  "answer": row["response"]},
+                      "request_metadata": {"case_id": row["case_id"], "project": project,
+                                           "configuration": pipeline_config or {}, "source": "external-predictions"},
+                      "retrieval_candidates": [
+                          {"rank": rank, "chunk_id": context["id"], "source": context.get("source"),
+                           "score": context.get("score"), "text": context["text"], "selected": True}
+                          for rank, context in enumerate(row["contexts"], 1)
+                      ],
+                      "model_attempts": [],
                       "source_latency_ms": row.get("latency_ms"),
                       "usage": {"input_tokens": None, "output_tokens": None, "model": "caller-managed",
                                 "token_source": "not_reported", "generator_cost_usd": None}}

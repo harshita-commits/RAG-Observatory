@@ -146,6 +146,18 @@ Only the stages you instrument are visible. By default, no question, context, pr
 
 The SDK uses a bounded background queue; failures and dropped traces are logged and counted in `delivery_stats` and do not prevent an application answer. `flush(timeout=5)` and `close(timeout=5)` return whether pending deliveries finished, not whether they succeeded; check `delivery_stats` for failures. Delivery is best effort, not durable: process termination or collector outages can lose traces. The default queue holds 128 traces; each trace is limited to 100 spans and 256 KiB. Tracing is local-only, and the dashboard's session token is not user authentication. See [integration details](docs/INTEGRATION.md#application-tracing) for the HTTP contract and limitations.
 
+Application traces may also carry request-level attributes and captured content:
+
+```python
+with tracer.trace("answer-question") as trace:
+    trace.record_attribute("session_id", "session-123")
+    trace.record_attribute("correlation_id", "correlation-456")
+    trace.record_content("question", question)
+    trace.record_content("answer", answer)
+```
+
+Built-in and external experiment requests retain a request ID, request metadata, the question and reference answer, retrieved context, assembled prompt where available, answer, retrieval candidates, and model attempt metadata. Open a row in **Trace explorer** to inspect these fields in the dashboard.
+
 ## Dashboard workflow
 
 1. Choose a registered benchmark, or import documents / a labeled benchmark JSON.

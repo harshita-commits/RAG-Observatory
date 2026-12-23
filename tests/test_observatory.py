@@ -124,6 +124,13 @@ class PipelineTests(unittest.TestCase):
         for record in records:
             self.assertEqual(len(record["spans"]), 5)
             self.assertEqual(record["spans"][0]["parent_id"], None)
+            self.assertEqual(record["request_id"], record["trace_id"])
+            self.assertEqual(record["content"]["question"], record["question"])
+            self.assertIn(record["answer"], record["content"]["answer"])
+            if record["retrieval_candidates"]:
+                self.assertEqual(record["retrieval_candidates"][0]["chunk_id"], record["retrieved"][0]["id"])
+            self.assertIn("prompt", record["content"])
+            self.assertEqual(record["request_metadata"]["case_id"], record["case_id"])
             self.assertEqual(self.store.trace(record["trace_id"]), record)
         report = Path(self.tmp.name)/"reports"/f"{run['id']}.json"
         self.assertEqual(json.loads(report.read_text())["run"]["id"], run["id"])

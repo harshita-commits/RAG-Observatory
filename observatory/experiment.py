@@ -40,6 +40,9 @@ def execute_case(case, retriever, config, mlflow=None, judge=None):
     record = {"trace_id": trace.id, "case_id": case["id"], "question": case["question"], "slice": case["slice"],
               "reference": case["reference"], "relevant_ids": case["relevant_ids"], "status": "OK",
               "metrics": {}, "answer": "", "retrieved": [], "citations": [], "flags": [],
+              "request_id": trace.id, "content": {}, "request_metadata": {"case_id": case["id"],
+                    "configuration": config, "prompt_version": PROMPT_VERSION},
+              "retrieval_candidates": [], "model_attempts": [],
               "usage": {"input_tokens": 0, "output_tokens": 0, "model": "extractive", "token_source": "estimated",
                         "generator_cost_usd": 0 if config["mode"] == "offline" else None}}
     started = time.perf_counter()
@@ -53,11 +56,30 @@ def execute_case(case, retriever, config, mlflow=None, judge=None):
             with trace.span("retrieve." + config["strategy"], "RETRIEVER", {"top_k": config["top_k"]}) as span:
                 docs = retriever.search(case["question"], config["strategy"], config["top_k"])
                 record["retrieved"] = docs
+                record["retrieval_candidates"] = [
+                    {"rank": rank, "chunk_id": doc["id"], "source": doc.get("source"),
+                     "score": doc.get("score"), "text": doc["text"], "selected": True}
+                    for rank, doc in enumerate(docs, 1)
+                ]
                 span["outputs"] = {"documents": docs}
+            evidence_text = "\n".join(f"[{d['id']}] {d['text']}" for d in docs)
+            prompt = f"Evidence:\n{evidence_text}\n\nQuestion: {case['question']}"
+            record["content"] = {
+                "question": case["question"],
+                "reference_answer": case["reference"],
+                "retrieved_context": "\n\n".join(f"[{d['id']}] {d['text']}" for d in docs),
+                "prompt": prompt,
+                "answer": "",
+            }
             with trace.span("generate." + config["mode"], "LLM", {"prompt_version": PROMPT_VERSION}) as span:
                 if config["mode"] == "live":
                     from .integrations import generate
+                    attempt_started = time.perf_counter()
                     answer, citations, usage = generate(case["question"], docs)
+                    attempt = dict(usage)
+                    attempt.update({"attempt": 1, "latency_ms": (time.perf_counter()-attempt_started)*1000,
+                                    "provider": config["provider"], "status": "OK"})
+                    record["model_attempts"].append(attempt)
                     record["usage"].update(usage, token_source="provider")
                     if "INPUT_USD_PER_MILLION" in os.environ and "OUTPUT_USD_PER_MILLION" in os.environ:
                         record["usage"]["generator_cost_usd"] = (
@@ -68,6 +90,7 @@ def execute_case(case, retriever, config, mlflow=None, judge=None):
                     record["usage"].update(input_tokens=len(tokens(case["question"] + " ".join(d["text"] for d in docs))),
                                            output_tokens=len(tokens(answer)))
                 record.update(answer=answer, citations=citations)
+                record["content"]["answer"] = answer
                 span["outputs"] = {"answer": answer, "citations": citations, "usage": record["usage"]}
             with trace.span("evaluate.retrieval_and_proxies", "EVALUATOR") as span:
                 metrics = retrieval_metrics([d["id"] for d in docs], case["relevant_ids"])

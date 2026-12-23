@@ -1,6 +1,7 @@
 """Best-effort local instrumentation for an existing Python application."""
 import json
 import logging
+import math
 import queue
 import threading
 import time
@@ -11,7 +12,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
-from .application_traces import CONTENT_FIELDS, MAX_SPANS, MAX_TRACE_BYTES, _text
+from .application_traces import CONTENT_FIELDS, MAX_SPANS, MAX_TRACE_BYTES, _text, validate_attempts, validate_candidates
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +150,43 @@ class _ApplicationTrace:
         self.stack = []
         self.status = "OK"
         self.truncated = False
+        self.content = {}
+        self.attributes = {}
+        self.retrieval_candidates = []
+        self.model_attempts = []
+
+    def record_candidates(self, candidates):
+        """Record ranked chunks: dicts with chunk_id and optional score, source and text.
+
+        Text and source are kept only when content capture is enabled.
+        """
+        items = [{"selected": True, **candidate, "rank": rank} for rank, candidate in enumerate(candidates, 1)]
+        validate_candidates(items)
+        if not self.tracer.capture_content:
+            items = [{k: v for k, v in item.items() if k not in ("text", "source")} for item in items]
+        self.retrieval_candidates = items
+
+    def record_model_attempt(self, model, status="OK", **details):
+        """Record one provider call; see ATTEMPT_FIELDS for the accepted details."""
+        attempts = self.model_attempts + [{**details, "attempt": len(self.model_attempts) + 1, "model": model, "status": status}]
+        validate_attempts(attempts)
+        self.model_attempts = attempts
+
+    def record_content(self, field, value):
+        if field not in CONTENT_FIELDS:
+            raise ValueError("Invalid content field or value")
+        if not self.tracer.capture_content:
+            return
+        if not isinstance(value, str) or len(value) > 20000:
+            raise ValueError("Invalid content field or value")
+        self.content[field] = value
+
+    def record_attribute(self, key, value):
+        if not isinstance(key, str) or not key.strip() or len(key) > 120:
+            raise ValueError("attribute key must be a non-empty string of at most 120 characters")
+        if not isinstance(value, (str, int, float, bool, type(None))) or isinstance(value, float) and value != value:
+            raise ValueError("attribute value must be a primitive JSON value")
+        self.attributes[key] = value
 
     @contextmanager
     def span(self, name):
@@ -175,9 +213,21 @@ class _ApplicationTrace:
             self.stack.pop()
 
     def finish(self):
-        return {"version": 1, "id": self.id, "project": self.tracer.project, "name": self.name,
+        payload = {"version": 1, "id": self.id, "project": self.tracer.project, "name": self.name,
                 "started_at": self.started_at, "duration_ms": (time.perf_counter() - self.origin) * 1000,
                 "status": self.status, "truncated": self.truncated, "spans": self.spans}
+        if self.attributes:
+            payload["attributes"] = self.attributes
+        if self.content:
+            payload["content"] = self.content
+        if self.retrieval_candidates:
+            payload["retrieval_candidates"] = self.retrieval_candidates
+        if self.model_attempts:
+            payload["model_attempts"] = self.model_attempts
+        for field in ("session_id", "correlation_id", "parent_request_id", "source", "environment", "provider_request_id"):
+            if field in self.attributes:
+                payload[field] = self.attributes[field]
+        return payload
 
 
 class _ApplicationSpan:
@@ -189,6 +239,20 @@ class _ApplicationSpan:
         if isinstance(count, bool) or not isinstance(count, int) or not 0 <= count <= 1000000:
             raise ValueError("count must be a nonnegative integer")
         self.item["count"] = count
+
+    def record_attribute(self, key, value):
+        if not isinstance(key, str) or not key.strip() or len(key) > 120:
+            raise ValueError("attribute key must be a non-empty string of at most 120 characters")
+        if not isinstance(value, (str, int, float, bool, type(None))) or isinstance(value, float) and value != value:
+            raise ValueError("attribute value must be a primitive JSON value")
+        self.item.setdefault("attributes", {})[key] = value
+
+    def record_metric(self, key, value):
+        if not isinstance(key, str) or not key.strip() or len(key) > 120:
+            raise ValueError("metric key must be a non-empty string of at most 120 characters")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            raise ValueError("metric value must be a finite nonnegative number")
+        self.item.setdefault("metrics", {})[key] = value
 
     def record_content(self, field, value):
         if field not in CONTENT_FIELDS:
@@ -205,4 +269,10 @@ class _IgnoredSpan:
         pass
 
     def record_content(self, field, value):
+        pass
+
+    def record_attribute(self, key, value):
+        pass
+
+    def record_metric(self, key, value):
         pass

@@ -28,13 +28,24 @@ def main():
     try:
         question = "Where can customers reset passwords?"
         with tracer.trace("answer-question") as trace:
+            trace.record_attribute("session_id", "synthetic-session")
+            trace.record_attribute("correlation_id", "synthetic-correlation")
+            trace.record_content("question", question)
             with trace.span("retrieval") as span:
                 documents = retrieve(question)
                 span.record_count(len(documents))
+                span.record_attribute("retriever", "synthetic-keyword-match")
+                span.record_attribute("query", question)
+                span.record_attribute("document_ids", ",".join(str(index + 1) for index, _ in enumerate(documents)))
+                span.record_metric("query_characters", len(question))
+                span.record_metric("context_characters", len("\n".join(documents)))
                 span.record_content("question", question)
                 span.record_content("context", "\n".join(documents))
             with trace.span("generation") as span:
                 answer = generate(documents)
+                span.record_attribute("generator", "first-ranked-document")
+                span.record_metric("answer_characters", len(answer))
+                trace.record_content("answer", answer)
                 span.record_content("answer", answer)
         print(f"Answer: {answer}")
         print(f"Trace ID: {trace.id}")

@@ -16,12 +16,17 @@ def redact(value):
 
 
 class Trace:
-    def __init__(self, mlflow=None):
+    def __init__(self, mlflow=None, content=None):
         self.id = uuid.uuid4().hex
         self.origin = time.perf_counter()
         self.spans = []
         self.stack = []
         self.mlflow = mlflow
+        self.content = redact(content or {})
+        self.attributes = {}
+        self.request_metadata = {}
+        self.retrieval_candidates = []
+        self.model_attempts = []
 
     @contextmanager
     def span(self, name, kind="CHAIN", inputs=None):
