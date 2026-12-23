@@ -1,10 +1,12 @@
 """Portable, validated benchmarks and deterministic UTF-8 text ingestion."""
+
 import hashlib
 import json
 import re
 from pathlib import Path
-from .dataset import corpus, cases
-from .documents import FORMATS, chunks_from_files
+
+from ..rag.documents import FORMATS, chunks_from_files
+from .dataset import cases, corpus
 
 
 def required_text(item, key):
@@ -64,8 +66,11 @@ def load(path=None):
 
 def fingerprint(data):
     # Canonicalize row ordering, while retaining the content, labels and metadata.
-    canonical = {**data, "documents": sorted(data["documents"], key=lambda d: d["id"]),
-                 "cases": sorted(data["cases"], key=lambda c: c["id"])}
+    canonical = {
+        **data,
+        "documents": sorted(data["documents"], key=lambda d: d["id"]),
+        "cases": sorted(data["cases"], key=lambda c: c["id"]),
+    }
     return hashlib.sha256(json.dumps(canonical, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -78,8 +83,7 @@ def import_documents(folder, output, chunk_words=300, overlap_words=50):
         raise ValueError("Require chunk_words > overlap_words >= 0")
     if output.exists():
         raise ValueError("Output already exists; choose a new filename to preserve your labels")
-    files = sorted((p for p in folder.rglob("*") if p.is_file()),
-                   key=lambda p: p.relative_to(folder).as_posix())
+    files = sorted((p for p in folder.rglob("*") if p.is_file()), key=lambda p: p.relative_to(folder).as_posix())
     imported = []
     for file in files:
         if file.is_symlink() or not file.resolve().is_relative_to(folder):

@@ -1,7 +1,7 @@
 import importlib.util
 import io
 import unittest
-from observatory.documents import extract, chunks_from_files
+from observatory.rag.documents import extract, chunks_from_files
 
 
 def text_pdf():

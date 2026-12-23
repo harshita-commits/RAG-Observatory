@@ -427,6 +427,8 @@ This writes `artifacts/scale-benchmark.json`. It measures in-memory retrieval on
 .\.venv\Scripts\python.exe -m pytest tests -q
 ```
 
+Lint and format with `python -m pip install -r requirements-dev.txt`, then `python -m ruff check .` and `python -m ruff format .`.
+
 The test suite covers numerical formulas, optimized/full-scan score parity, paired comparisons, provenance, custom labels, actual optional document parsers, HTTP security/validation, asynchronous jobs/recovery/backpressure, application tracing, SDK integration, external evaluation, provider readiness, native Ollama token usage and Windows UTF-8 console output. The Windows-only console test skips on Linux; parser tests skip if their optional libraries are absent. Unit-level provider/MLflow contracts use fakes. Real local provider verification uses `examples/smoke_local.py`; hosted generation and RAGAS scoring have not been tested with paid provider calls.
 
 ## Troubleshooting
@@ -445,19 +447,18 @@ The test suite covers numerical formulas, optimized/full-scan score parity, pair
 
 ```text
 observatory/
-  documents.py     Multi-format extraction and source-aware chunking
-  benchmark.py     Benchmark validation and fingerprints
-  retrieval.py     Sparse postings index, TF-IDF / BM25 / RRF
-  experiment.py    Built-in experiments, slices, bootstrap and gates
-  external.py      Evaluate existing pipeline outputs
-  integrations.py Ollama/OpenAI generation, RAGAS judge, MLflow setup
-  providers.py    Provider configuration and local model readiness
-  telemetry.py    Nested spans and limited redaction
-  store.py        SQLite benchmarks/jobs/runs/traces
-  jobs.py         Bounded durable queue and one background worker
-  server.py       Loopback HTTP API and dashboard
-  client.py       Framework-independent Python integration client
-  static/         Browser UI, no CDN or build step
+  client.py             Framework-independent Python integration client
+  tracing.py            Application tracing SDK
+  application_traces.py Trace contract shared by the SDK and API
+  api/                  Loopback HTTP API and dashboard delivery
+  services/             Dataset imports and evaluation request validation
+  worker/               Bounded durable queue and one background worker
+  evaluation/           Benchmarks, experiments, external evaluation, metrics
+    runs.py             Scoring, summaries, MLflow logging and reports shared by evaluators
+  rag/                  Multi-format parsing, chunking, TF-IDF / BM25 / RRF
+  llm/                  Ollama/OpenAI generation, RAGAS judge, model readiness
+  storage/              SQLite benchmarks/jobs/runs/traces
+  static/               Browser UI, no CDN or build step
 examples/         Labeled benchmark and runnable integration adapter
 benchmarks/       Synthetic retrieval performance measurement
 tests/            Numerical, parser, pipeline and HTTP integration tests
@@ -465,5 +466,6 @@ docs/             Integration, scalability and interview guides
 scripts/          Installed-adapter verification without paid model calls
 start-dashboard.ps1  Start Observatory with the project environment
 start-mlflow.ps1     Start the local MLflow tracking server
+requirements-dev.txt     Linter used by contributors
 requirements-windows-py313.lock.txt  Verified Windows dependency snapshot
 ```

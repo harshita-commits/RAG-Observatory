@@ -2,7 +2,7 @@ import math
 import random
 import unittest
 from collections import Counter
-from observatory.retrieval import Retriever, tokens
+from observatory.rag.retrieval import Retriever, tokens
 
 
 class IndexParityTests(unittest.TestCase):

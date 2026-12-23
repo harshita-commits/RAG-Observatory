@@ -1,4 +1,5 @@
 """Best-effort local instrumentation for an existing Python application."""
+
 import json
 import logging
 import math
@@ -12,7 +13,14 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
-from .application_traces import CONTENT_FIELDS, MAX_SPANS, MAX_TRACE_BYTES, _text, validate_attempts, validate_candidates
+from .application_traces import (
+    CONTENT_FIELDS,
+    MAX_SPANS,
+    MAX_TRACE_BYTES,
+    _text,
+    validate_attempts,
+    validate_candidates,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +35,15 @@ class ApplicationTracer:
         if isinstance(queue_size, bool) or not isinstance(queue_size, int) or not 1 <= queue_size <= 10000:
             raise ValueError("queue_size must be between 1 and 10000")
         url = urlsplit(base_url)
-        if url.scheme != "http" or url.hostname not in ("127.0.0.1", "localhost") or url.username or url.password or url.path not in ("", "/") or url.query or url.fragment:
+        if (
+            url.scheme != "http"
+            or url.hostname not in ("127.0.0.1", "localhost")
+            or url.username
+            or url.password
+            or url.path not in ("", "/")
+            or url.query
+            or url.fragment
+        ):
             raise ValueError("Application tracing supports only a local HTTP Observatory address")
         self.project = project
         self.base_url = base_url.rstrip("/")
@@ -168,7 +184,9 @@ class _ApplicationTrace:
 
     def record_model_attempt(self, model, status="OK", **details):
         """Record one provider call; see ATTEMPT_FIELDS for the accepted details."""
-        attempts = self.model_attempts + [{**details, "attempt": len(self.model_attempts) + 1, "model": model, "status": status}]
+        attempts = self.model_attempts + [
+            {**details, "attempt": len(self.model_attempts) + 1, "model": model, "status": status}
+        ]
         validate_attempts(attempts)
         self.model_attempts = attempts
 
@@ -198,8 +216,13 @@ class _ApplicationTrace:
             yield _IgnoredSpan()
             return
         started = time.perf_counter()
-        item = {"id": uuid.uuid4().hex, "parent_id": self.stack[-1] if self.stack else None,
-                "name": name, "start_ms": (started - self.origin) * 1000, "status": "OK"}
+        item = {
+            "id": uuid.uuid4().hex,
+            "parent_id": self.stack[-1] if self.stack else None,
+            "name": name,
+            "start_ms": (started - self.origin) * 1000,
+            "status": "OK",
+        }
         self.spans.append(item)
         self.stack.append(item["id"])
         try:
@@ -213,9 +236,17 @@ class _ApplicationTrace:
             self.stack.pop()
 
     def finish(self):
-        payload = {"version": 1, "id": self.id, "project": self.tracer.project, "name": self.name,
-                "started_at": self.started_at, "duration_ms": (time.perf_counter() - self.origin) * 1000,
-                "status": self.status, "truncated": self.truncated, "spans": self.spans}
+        payload = {
+            "version": 1,
+            "id": self.id,
+            "project": self.tracer.project,
+            "name": self.name,
+            "started_at": self.started_at,
+            "duration_ms": (time.perf_counter() - self.origin) * 1000,
+            "status": self.status,
+            "truncated": self.truncated,
+            "spans": self.spans,
+        }
         if self.attributes:
             payload["attributes"] = self.attributes
         if self.content:
@@ -224,7 +255,14 @@ class _ApplicationTrace:
             payload["retrieval_candidates"] = self.retrieval_candidates
         if self.model_attempts:
             payload["model_attempts"] = self.model_attempts
-        for field in ("session_id", "correlation_id", "parent_request_id", "source", "environment", "provider_request_id"):
+        for field in (
+            "session_id",
+            "correlation_id",
+            "parent_request_id",
+            "source",
+            "environment",
+            "provider_request_id",
+        ):
             if field in self.attributes:
                 payload[field] = self.attributes[field]
         return payload

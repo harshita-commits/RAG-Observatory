@@ -1,4 +1,5 @@
 """Extract the output contract from the pinned RAGAS 0.2.15 prompt format."""
+
 import json
 
 

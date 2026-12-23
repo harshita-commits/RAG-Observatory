@@ -1,4 +1,5 @@
 """Validation for independently captured application traces."""
+
 import math
 import re
 from datetime import datetime
@@ -6,11 +7,20 @@ from datetime import datetime
 MAX_TRACE_BYTES = 256 * 1024
 MAX_SPANS = 100
 CONTENT_FIELDS = {"question", "context", "prompt", "answer", "raw_input", "raw_output", "reference"}
-ATTRIBUTE_FIELDS = {"session_id", "correlation_id", "parent_request_id", "source", "environment", "provider_request_id"}
 MAX_CANDIDATES = 100
 MAX_ATTEMPTS = 20
 CANDIDATE_FIELDS = {"rank", "chunk_id", "source", "score", "text", "selected"}
-ATTEMPT_FIELDS = {"attempt", "provider", "model", "status", "latency_ms", "input_tokens", "output_tokens", "finish_reason", "provider_request_id"}
+ATTEMPT_FIELDS = {
+    "attempt",
+    "provider",
+    "model",
+    "status",
+    "latency_ms",
+    "input_tokens",
+    "output_tokens",
+    "finish_reason",
+    "provider_request_id",
+}
 IDENTIFIER = re.compile(r"^[0-9a-f]{32}$")
 
 
@@ -36,7 +46,9 @@ def validate_candidates(items):
         if item.get("source") is not None:
             _text(item["source"], "candidate source", 512)
         score = item.get("score")
-        if score is not None and (isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score)):
+        if score is not None and (
+            isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score)
+        ):
             raise ValueError("candidate score must be a finite number")
         if "text" in item and (not isinstance(item["text"], str) or len(item["text"]) > 20000):
             raise ValueError("candidate text must be a string of at most 20000 characters")
@@ -48,7 +60,11 @@ def validate_attempts(items):
     if not isinstance(items, list) or len(items) > MAX_ATTEMPTS:
         raise ValueError(f"model_attempts must be a list of at most {MAX_ATTEMPTS} items")
     for item in items:
-        if not isinstance(item, dict) or set(item) - ATTEMPT_FIELDS or not {"attempt", "model", "status"}.issubset(item):
+        if (
+            not isinstance(item, dict)
+            or set(item) - ATTEMPT_FIELDS
+            or not {"attempt", "model", "status"}.issubset(item)
+        ):
             raise ValueError("Invalid model attempt fields")
         if type(item["attempt"]) is not int or item["attempt"] < 1:
             raise ValueError("attempt must be a positive integer")
@@ -66,7 +82,18 @@ def validate_attempts(items):
 
 def validate_application_trace(data):
     required = {"version", "id", "project", "name", "started_at", "duration_ms", "status", "truncated", "spans"}
-    optional = {"session_id", "correlation_id", "parent_request_id", "source", "environment", "provider_request_id", "content", "attributes", "retrieval_candidates", "model_attempts"}
+    optional = {
+        "session_id",
+        "correlation_id",
+        "parent_request_id",
+        "source",
+        "environment",
+        "provider_request_id",
+        "content",
+        "attributes",
+        "retrieval_candidates",
+        "model_attempts",
+    }
     if not isinstance(data, dict) or not required.issubset(data) or set(data) - required - optional:
         raise ValueError("Invalid application trace fields")
     if type(data["version"]) is not int or data["version"] != 1:
@@ -102,13 +129,27 @@ def validate_application_trace(data):
                 raise ValueError("Content values must be strings of at most 20000 characters")
     if "attributes" in data:
         attributes = data["attributes"]
-        if not isinstance(attributes, dict) or not all(isinstance(k, str) and isinstance(v, (str, int, float, bool, type(None))) for k, v in attributes.items()):
+        if not isinstance(attributes, dict) or not all(
+            isinstance(k, str) and isinstance(v, (str, int, float, bool, type(None))) for k, v in attributes.items()
+        ):
             raise ValueError("attributes must be a JSON object with primitive values")
     if not isinstance(data["spans"], list) or len(data["spans"]) > MAX_SPANS:
         raise ValueError(f"Trace must contain at most {MAX_SPANS} spans")
     seen = set()
     for span in data["spans"]:
-        if not isinstance(span, dict) or set(span) - {"id", "parent_id", "name", "start_ms", "duration_ms", "status", "error_type", "count", "content", "attributes", "metrics"}:
+        if not isinstance(span, dict) or set(span) - {
+            "id",
+            "parent_id",
+            "name",
+            "start_ms",
+            "duration_ms",
+            "status",
+            "error_type",
+            "count",
+            "content",
+            "attributes",
+            "metrics",
+        }:
             raise ValueError("Invalid span fields")
         if not {"id", "parent_id", "name", "start_ms", "duration_ms", "status"}.issubset(span):
             raise ValueError("Missing span fields")
@@ -124,15 +165,26 @@ def validate_application_trace(data):
             raise ValueError("Invalid span status")
         if "error_type" in span:
             _text(span["error_type"], "error type", 120)
-        if "count" in span and (isinstance(span["count"], bool) or not isinstance(span["count"], int) or not 0 <= span["count"] <= 1000000):
+        if "count" in span and (
+            isinstance(span["count"], bool) or not isinstance(span["count"], int) or not 0 <= span["count"] <= 1000000
+        ):
             raise ValueError("count must be a nonnegative integer")
         if "attributes" in span:
             attributes = span["attributes"]
-            if not isinstance(attributes, dict) or not all(isinstance(k, str) and isinstance(v, (str, int, float, bool, type(None))) for k, v in attributes.items()):
+            if not isinstance(attributes, dict) or not all(
+                isinstance(k, str) and isinstance(v, (str, int, float, bool, type(None))) for k, v in attributes.items()
+            ):
                 raise ValueError("span attributes must be a JSON object with primitive values")
         if "metrics" in span:
             metrics = span["metrics"]
-            if not isinstance(metrics, dict) or not all(isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0 for k, v in metrics.items()):
+            if not isinstance(metrics, dict) or not all(
+                isinstance(k, str)
+                and isinstance(v, (int, float))
+                and not isinstance(v, bool)
+                and math.isfinite(v)
+                and v >= 0
+                for k, v in metrics.items()
+            ):
                 raise ValueError("span metrics must be finite nonnegative numbers")
         if "content" in span:
             content = span["content"]

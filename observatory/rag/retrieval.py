@@ -1,6 +1,7 @@
 """Inspectable sparse retrieval baselines; fitted exclusively on the corpus."""
-import math
+
 import heapq
+import math
 import re
 from collections import Counter
 
@@ -19,9 +20,9 @@ class Retriever:
         self.n = len(documents)
         self.lengths = [sum(c.values()) for c in self.counts]
         self.avg_len = sum(self.lengths) / self.n or 1
-        self.idf = {w: math.log((1+self.n)/(1+df))+1 for w, df in self.df.items()}
-        self.weights = [{w: count*self.idf[w] for w, count in c.items()} for c in self.counts]
-        self.norms = [math.sqrt(sum(v*v for v in weights.values())) for weights in self.weights]
+        self.idf = {w: math.log((1 + self.n) / (1 + df)) + 1 for w, df in self.df.items()}
+        self.weights = [{w: count * self.idf[w] for w, count in c.items()} for c in self.counts]
+        self.norms = [math.sqrt(sum(v * v for v in weights.values())) for weights in self.weights]
         self.postings = {}
         for index, counts in enumerate(self.counts):
             for word, count in counts.items():
@@ -30,16 +31,20 @@ class Retriever:
     def scores(self, words, strategy):
         values = Counter()
         if strategy == "tfidf":
-            query = {word: count*self.idf.get(word, math.log(1+self.n)+1) for word, count in words.items()}
-            norm = math.sqrt(sum(value*value for value in query.values()))
+            query = {word: count * self.idf.get(word, math.log(1 + self.n) + 1) for word, count in words.items()}
+            norm = math.sqrt(sum(value * value for value in query.values()))
             for word, weight in query.items():
                 for index, count in self.postings.get(word, []):
-                    values[index] += weight*count*self.idf[word]
-            return {index: dot/(norm*self.norms[index]) for index, dot in values.items() if norm and self.norms[index]}
+                    values[index] += weight * count * self.idf[word]
+            return {
+                index: dot / (norm * self.norms[index]) for index, dot in values.items() if norm and self.norms[index]
+            }
         for word in words:
-            inverse = math.log(1+(self.n-self.df[word]+.5)/(self.df[word]+.5))
+            inverse = math.log(1 + (self.n - self.df[word] + 0.5) / (self.df[word] + 0.5))
             for index, frequency in self.postings.get(word, []):
-                values[index] += inverse*frequency*2.5/(frequency+1.5*(.25+.75*self.lengths[index]/self.avg_len))
+                values[index] += (
+                    inverse * frequency * 2.5 / (frequency + 1.5 * (0.25 + 0.75 * self.lengths[index] / self.avg_len))
+                )
         return dict(values)
 
     def search(self, query, strategy="bm25", top_k=3):
@@ -53,7 +58,8 @@ class Retriever:
             for component in ("tfidf", "bm25"):
                 scores = self.scores(words, component)
                 ranking = sorted(scores, key=lambda index: (-scores[index], self.docs[index]["id"]))
-                for rank, index in enumerate(ranking, 1): fused[index] += 1/(60+rank)
+                for rank, index in enumerate(ranking, 1):
+                    fused[index] += 1 / (60 + rank)
             scores = dict(fused)
         else:
             scores = self.scores(words, strategy)
@@ -70,7 +76,7 @@ def extract_answer(question, documents):
             overlap = len(words & set(tokens(sentence))) / max(len(words), 1)
             sentences.append((overlap, sentence, doc["id"]))
     best = sorted(sentences, key=lambda row: -row[0])[:2]
-    if not best or best[0][0] < .24:
+    if not best or best[0][0] < 0.24:
         return "I do not know based on the available evidence.", []
-    selected = [row for row in best if row[0] >= .24]
+    selected = [row for row in best if row[0] >= 0.24]
     return " ".join(f"{s} [{i}]" for _, s, i in selected), list(dict.fromkeys(i for _, _, i in selected))

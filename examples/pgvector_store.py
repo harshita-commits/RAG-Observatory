@@ -9,9 +9,7 @@ class RagChunkStore:
             import psycopg
             from pgvector.psycopg import register_vector
         except ImportError as exc:
-            raise RuntimeError(
-                "Install 'psycopg[binary]' and 'pgvector' before using pgvector"
-            ) from exc
+            raise RuntimeError("Install 'psycopg[binary]' and 'pgvector' before using pgvector") from exc
         self.dsn = dsn
         self.psycopg = psycopg
         self.register_vector = register_vector

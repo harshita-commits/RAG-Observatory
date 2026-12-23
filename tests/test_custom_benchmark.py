@@ -3,9 +3,9 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from observatory.benchmark import load, fingerprint, validate, import_documents
-from observatory.experiment import run_experiment, compare
-from observatory.store import Store
+from observatory.evaluation.benchmark import load, fingerprint, validate, import_documents
+from observatory.evaluation.experiment import run_experiment, compare
+from observatory.storage.sqlite import Store
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "benchmark.json"
 

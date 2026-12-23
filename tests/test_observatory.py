@@ -7,13 +7,13 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-from observatory.dataset import cases, corpus, fingerprint
-from observatory.experiment import compare, execute_case, run_experiment
-from observatory.retrieval import Retriever, extract_answer
-from observatory.statistics import interval, paired_delta, psi, retrieval_metrics
-from observatory.store import Store
-from observatory.telemetry import Trace, redact
-from observatory.integrations import RagasJudge, generate
+from observatory.evaluation.dataset import cases, corpus, fingerprint
+from observatory.evaluation.experiment import compare, execute_case, run_experiment
+from observatory.rag.retrieval import Retriever, extract_answer
+from observatory.evaluation.statistics import interval, paired_delta, psi, retrieval_metrics
+from observatory.storage.sqlite import Store
+from observatory.evaluation.telemetry import Trace, redact
+from observatory.llm.integrations import RagasJudge, generate
 
 
 class NumericalTests(unittest.TestCase):

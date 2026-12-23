@@ -1,8 +1,8 @@
 """Trace a small, independent application without an LLM or evaluation labels."""
+
 import argparse
 
 from observatory.tracing import ApplicationTracer
-
 
 DOCUMENTS = [
     "The support team answers questions Monday to Friday.",
@@ -22,7 +22,9 @@ def generate(documents):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://127.0.0.1:8000")
-    parser.add_argument("--capture-content", action="store_true", help="Save this example's synthetic question, context and answer")
+    parser.add_argument(
+        "--capture-content", action="store_true", help="Save this example's synthetic question, context and answer"
+    )
     args = parser.parse_args()
     tracer = ApplicationTracer("example-app", args.url, capture_content=args.capture_content)
     try:

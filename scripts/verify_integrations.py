@@ -2,6 +2,7 @@
 
 Run: .venv/Scripts/python.exe scripts/verify_integrations.py
 """
+
 import importlib.metadata
 import os
 import sys
@@ -11,7 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("RAGAS_DO_NOT_TRACK", "true")
 
-from observatory.integrations import RagasJudge
+from observatory.llm.integrations import RagasJudge
 
 
 def main():
@@ -19,8 +20,13 @@ def main():
         print(f"{package}=={importlib.metadata.version(package)}")
     import mlflow
     from ragas import SingleTurnSample
-    sample = SingleTurnSample(user_input="How many leave days?", response="24 days.",
-                              retrieved_contexts=["Annual leave is 24 days."], reference="24 days.")
+
+    sample = SingleTurnSample(
+        user_input="How many leave days?",
+        response="24 days.",
+        retrieved_contexts=["Annual leave is 24 days."],
+        reference="24 days.",
+    )
     assert sample.reference == "24 days."
     # Construct real adapters using a dummy key solely for local SDK validation.
     # No scoring or generation method is called and no provider request is made.
@@ -32,4 +38,5 @@ def main():
     print("No paid provider calls were made.")
 
 
-if __name__ == "__main__": main()
+if __name__ == "__main__":
+    main()

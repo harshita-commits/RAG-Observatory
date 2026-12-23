@@ -8,12 +8,12 @@ import unittest
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
-from observatory.benchmark import load
+from observatory.evaluation.benchmark import load
 from observatory.client import ObservatoryClient
-from observatory.external import evaluate_external
-from observatory.jobs import Jobs
-from observatory.server import create_server
-from observatory.store import Store
+from observatory.evaluation.external import evaluate_external
+from observatory.worker.jobs import Jobs
+from observatory.api.server import create_server
+from observatory.storage.sqlite import Store
 from observatory.tracing import ApplicationTracer
 
 EXAMPLE = Path(__file__).resolve().parents[1]/"examples"/"benchmark.json"
@@ -111,7 +111,7 @@ class ServiceTests(unittest.TestCase):
              "contexts": [{"id": "leave-policy-1", "text": "Carryover is limited to five days."}], "latency_ms": 42},
             {"case_id": questions[1]["id"], "response": "I do not know.", "contexts": []},
         ]
-        with patch("observatory.jobs.run_experiment", side_effect=AssertionError("Must not run built-in RAG")):
+        with patch("observatory.worker.jobs.run_experiment", side_effect=AssertionError("Must not run built-in RAG")):
             job = self.client.evaluate_predictions("my-rag-corpus-v1", dataset_id, predictions,
                                                     pipeline_config={"version": "baseline"})
             self.assertEqual(job["status"], "QUEUED")
@@ -187,7 +187,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.client._request("GET", "/api/runs?limit=1&offset=0"), [])
 
     def test_comparison_requires_an_answerable_case(self):
-        from observatory.experiment import compare
+        from observatory.evaluation.experiment import compare
         records = [{"case_id": "unknown", "question": "What is unavailable?", "response": "I do not know.",
                     "reference": "I do not know.", "relevant_ids": [], "contexts": [], "slice": "unanswerable"}]
         run = evaluate_external(self.store, "unknown-corpus", records)
@@ -357,7 +357,7 @@ class ServiceTests(unittest.TestCase):
         from unittest.mock import patch
         tracer = ApplicationTracer("example", self.base)
         try:
-            with patch("observatory.server.capabilities", side_effect=AssertionError("unexpected provider probe")):
+            with patch("observatory.api.server.capabilities", side_effect=AssertionError("unexpected provider probe")):
                 with tracer.trace("answer"):
                     pass
                 self.assertTrue(tracer.flush())

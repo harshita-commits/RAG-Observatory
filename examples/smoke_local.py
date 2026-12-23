@@ -2,6 +2,7 @@
 
 docker compose exec dashboard python examples/smoke_local.py
 """
+
 import json
 import sys
 from pathlib import Path

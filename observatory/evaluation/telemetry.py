@@ -1,4 +1,5 @@
 """Persisted local span trees with optional connected MLflow spans."""
+
 import re
 import time
 import uuid
@@ -9,30 +10,39 @@ def redact(value):
     if isinstance(value, str):
         return re.sub(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", "[EMAIL]", value)
     if isinstance(value, dict):
-        return {k: ("[REDACTED]" if any(s in k.lower() for s in ("password", "secret", "api_key", "authorization")) else redact(v)) for k, v in value.items()}
+        return {
+            k: (
+                "[REDACTED]"
+                if any(s in k.lower() for s in ("password", "secret", "api_key", "authorization"))
+                else redact(v)
+            )
+            for k, v in value.items()
+        }
     if isinstance(value, list):
         return [redact(v) for v in value]
     return value
 
 
 class Trace:
-    def __init__(self, mlflow=None, content=None):
+    def __init__(self, mlflow=None):
         self.id = uuid.uuid4().hex
         self.origin = time.perf_counter()
         self.spans = []
         self.stack = []
         self.mlflow = mlflow
-        self.content = redact(content or {})
-        self.attributes = {}
-        self.request_metadata = {}
-        self.retrieval_candidates = []
-        self.model_attempts = []
 
     @contextmanager
     def span(self, name, kind="CHAIN", inputs=None):
-        item = {"id": uuid.uuid4().hex[:12], "parent_id": self.stack[-1] if self.stack else None,
-                "name": name, "kind": kind, "start_ms": (time.perf_counter()-self.origin)*1000,
-                "inputs": redact(inputs or {}), "outputs": {}, "status": "OK"}
+        item = {
+            "id": uuid.uuid4().hex[:12],
+            "parent_id": self.stack[-1] if self.stack else None,
+            "name": name,
+            "kind": kind,
+            "start_ms": (time.perf_counter() - self.origin) * 1000,
+            "inputs": redact(inputs or {}),
+            "outputs": {},
+            "status": "OK",
+        }
         self.spans.append(item)
         self.stack.append(item["id"])
         started = time.perf_counter()
@@ -52,5 +62,5 @@ class Trace:
             raise
         finally:
             item["outputs"] = redact(item["outputs"])
-            item["duration_ms"] = (time.perf_counter()-started)*1000
+            item["duration_ms"] = (time.perf_counter() - started) * 1000
             self.stack.pop()
