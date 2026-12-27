@@ -81,6 +81,18 @@ class DocumentStore:
     def path(self, document):
         return self.files / (document["id"] + Path(document["name"]).suffix.lower())
 
+    @staticmethod
+    def _require_collection_in(db, collection_id):
+        if not db.execute("SELECT 1 FROM collections WHERE id = %s", (collection_id,)).fetchone():
+            raise NotFoundError("Collection not found")
+
+    @staticmethod
+    def _document_in(db, document_id):
+        row = db.execute(DOCUMENT + "WHERE d.id = %s", (document_id,)).fetchone()
+        if not row:
+            raise NotFoundError("Document not found")
+        return row
+
     def create_collection(self, name):
         with self.connect() as db:
             row = db.execute(
@@ -100,20 +112,22 @@ class DocumentStore:
 
     def require_collection(self, collection_id):
         with self.connect() as db:
-            if not db.execute("SELECT 1 FROM collections WHERE id = %s", (collection_id,)).fetchone():
-                raise NotFoundError("Collection not found")
+            self._require_collection_in(db, collection_id)
 
     def delete_collection(self, collection_id):
-        documents = self.documents(collection_id)
         with self.connect() as db:
+            self._require_collection_in(db, collection_id)
+            documents = db.execute(
+                "SELECT id, name FROM documents WHERE collection_id = %s", (collection_id,)
+            ).fetchall()
             db.execute("DELETE FROM collections WHERE id = %s", (collection_id,))
         for document in documents:
             self.path(document).unlink(missing_ok=True)
 
     def create_document(self, collection_id, name, sha256, vision):
         """Add a queued document; identical content is rejected unless its last attempt failed."""
-        self.require_collection(collection_id)
         with self.connect() as db:
+            self._require_collection_in(db, collection_id)
             db.execute(
                 "DELETE FROM documents WHERE collection_id = %s AND sha256 = %s AND status = 'FAILED'",
                 (collection_id, sha256),
@@ -123,23 +137,20 @@ class DocumentStore:
                 "ON CONFLICT DO NOTHING RETURNING id",
                 (uuid.uuid4().hex, collection_id, name, sha256, vision),
             ).fetchone()
-        if not row:
-            raise ConflictError("This file is already in the collection")
-        return self.document(row["id"])
+            if not row:
+                raise ConflictError("This file is already in the collection")
+            return self._document_in(db, row["id"])
 
     def documents(self, collection_id):
-        self.require_collection(collection_id)
         with self.connect() as db:
+            self._require_collection_in(db, collection_id)
             return db.execute(
                 DOCUMENT + "WHERE d.collection_id = %s ORDER BY d.created_at", (collection_id,)
             ).fetchall()
 
     def document(self, document_id):
         with self.connect() as db:
-            row = db.execute(DOCUMENT + "WHERE d.id = %s", (document_id,)).fetchone()
-        if not row:
-            raise NotFoundError("Document not found")
-        return row
+            return self._document_in(db, document_id)
 
     def set_job(self, document_id, job_id):
         with self.connect() as db:
@@ -150,9 +161,10 @@ class DocumentStore:
             db.execute("UPDATE documents SET status = %s, error = %s WHERE id = %s", (status, error, document_id))
 
     def delete_document(self, document_id):
-        document = self.document(document_id)
         with self.connect() as db:
-            db.execute("DELETE FROM documents WHERE id = %s", (document_id,))
+            document = db.execute("DELETE FROM documents WHERE id = %s RETURNING id, name", (document_id,)).fetchone()
+        if not document:
+            raise NotFoundError("Document not found")
         self.path(document).unlink(missing_ok=True)
 
     def save_chunks(self, document_id, chunks, vectors, model):

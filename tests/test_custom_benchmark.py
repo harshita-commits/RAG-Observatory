@@ -3,8 +3,9 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from observatory.evaluation.benchmark import load, fingerprint, validate, import_documents
-from observatory.evaluation.experiment import run_experiment, compare
+
+from observatory.evaluation.benchmark import fingerprint, import_documents, load, validate
+from observatory.evaluation.experiment import compare, run_experiment
 from observatory.storage.sqlite import Store
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "benchmark.json"
@@ -25,10 +26,12 @@ class CustomBenchmarkTests(unittest.TestCase):
             self.assertTrue(all(g["passed"] for g in run["gates"].values()))
 
     def test_invalid_labels_and_duplicate_ids_are_rejected(self):
-        for mutation in (lambda d: d["cases"][0].update(relevant_ids=["missing"]),
-                         lambda d: d["documents"].append(d["documents"][0].copy()),
-                         lambda d: d["cases"][0].update(reference=""),
-                         lambda d: d["cases"][1].update(slice="direct")):
+        for mutation in (
+            lambda d: d["cases"][0].update(relevant_ids=["missing"]),
+            lambda d: d["documents"].append(d["documents"][0].copy()),
+            lambda d: d["cases"][0].update(reference=""),
+            lambda d: d["cases"][1].update(slice="direct"),
+        ):
             data = load(EXAMPLE)
             mutation(data)
             with self.assertRaises(ValueError):
@@ -50,7 +53,7 @@ class CustomBenchmarkTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "already exists"):
                 import_documents(docs, output)
             with self.assertRaises(ValueError):
-                import_documents(docs, base/"invalid.json", chunk_words=4, overlap_words=4)
+                import_documents(docs, base / "invalid.json", chunk_words=4, overlap_words=4)
 
     def test_hash_changes_with_content_and_labels_but_not_row_order(self):
         original = load(EXAMPLE)
@@ -62,10 +65,10 @@ class CustomBenchmarkTests(unittest.TestCase):
 
     def test_empty_selected_split_and_cross_dataset_comparison_rejected(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = Store(Path(folder)/"db.sqlite")
+            store = Store(Path(folder) / "db.sqlite")
             data = load(EXAMPLE)
             data["cases"] = [c for c in data["cases"] if c["split"] == "dev"]
-            custom = Path(folder)/"custom.json"
+            custom = Path(folder) / "custom.json"
             custom.write_text(json.dumps(data), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "No labeled cases"):
                 run_experiment(store, top_k=1, split="test", dataset_path=custom)

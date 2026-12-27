@@ -1,5 +1,4 @@
 import io
-import json
 import os
 import re
 import tempfile
@@ -9,6 +8,7 @@ import zlib
 from pathlib import Path
 from unittest.mock import patch
 
+from observatory.client import ObservatoryAPIError
 from observatory.errors import UnavailableError
 from observatory.llm import client as models
 from observatory.rag import vision
@@ -23,13 +23,14 @@ DSN = os.environ.get("DATABASE_URL", LOCAL_DSN)
 def postgres_available():
     try:
         import psycopg
+
         psycopg.connect(DSN, connect_timeout=2).close()
         return True
     except Exception:
         return False
 
 
-def fake_embed(texts, purpose):
+def fake_embed(texts, _):
     """Word-overlap embeddings: shared words give similar vectors."""
     vectors = []
     for text in texts:
@@ -58,11 +59,12 @@ class ExtractionTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.path = Path(directory.name)/"file"
+        self.path = Path(directory.name) / "file"
 
     def test_scans_are_rotated_and_vision_is_optional(self):
         import pymupdf
         from PIL import Image
+
         image = io.BytesIO()
         Image.new("RGB", (200, 300), "white").save(image, format="PNG")
         with pymupdf.open() as pdf:
@@ -72,16 +74,21 @@ class ExtractionTests(unittest.TestCase):
             pdf.save(self.path)
         sizes, progress = [], []
 
-        def describe(image, ocr_text=""):
+        def describe(image, _=""):
             with Image.open(io.BytesIO(image)) as picture:
                 sizes.append(picture.width > picture.height)
             return "A box connects to another box."
 
-        with patch.object(vision, "read_text", return_value=("diagram label", 270)), \
-                patch.object(vision, "describe", side_effect=describe), patch.object(vision, "read_table", return_value=None):
+        with (
+            patch.object(vision, "read_text", return_value=("diagram label", 270)),
+            patch.object(vision, "describe", side_effect=describe),
+            patch.object(vision, "read_table", return_value=None),
+        ):
             plain = extract_elements(self.path, "sample.pdf", progress=lambda *step: progress.append(step))
-            self.assertEqual([(e.kind, e.location, e.text) for e in plain],
-                             [("text", "page 1", "diagram label"), ("text", "page 2", "Figure 2")])
+            self.assertEqual(
+                [(e.kind, e.location, e.text) for e in plain],
+                [("text", "page 1", "diagram label"), ("text", "page 2", "Figure 2")],
+            )
             self.assertEqual(sizes, [])
             described = extract_elements(self.path, "sample.pdf", use_vision=True)
         self.assertEqual([e.location for e in described if e.kind == "image"], ["page 1", "page 2"])
@@ -89,11 +96,18 @@ class ExtractionTests(unittest.TestCase):
         self.assertEqual(progress, [(1, 3), (2, 3)])
 
     def test_vision_tables_need_valid_json_with_rows(self):
-        replies = {'```json\n{"has_table": true, "header": ["a"], "rows": [["1"]]}\n```': [["1"]],
-                   '{"has_table": false, "header": [], "rows": []}': None, "no table here": None, '{"has_table": tru': None}
+        replies = {
+            '```json\n{"has_table": true, "header": ["a"], "rows": [["1"]]}\n```': [["1"]],
+            '{"has_table": false, "header": [], "rows": []}': None,
+            "no table here": None,
+            '{"has_table": tru': None,
+        }
         for reply, rows in replies.items():
-            with self.subTest(reply=reply), patch.object(vision, "describe_image", return_value=reply), \
-                    patch.object(vision, "_shrink", return_value=b""):
+            with (
+                self.subTest(reply=reply),
+                patch.object(vision, "describe_image", return_value=reply),
+                patch.object(vision, "_shrink", return_value=b""),
+            ):
                 table = vision.read_table(b"", "", "a.pdf", "page 1")
                 self.assertEqual(table.rows if table else None, rows)
 
@@ -114,17 +128,25 @@ class ModelClientTests(unittest.TestCase):
         with patch.object(models, "ollama_request", return_value={"embeddings": [[0.0] * 768]}) as request:
             models.embed(["leave"], "query")
         self.assertEqual(request.call_args.args[1]["input"], ["search_query: leave"])
-        with patch.object(models, "ollama_request", return_value={"embeddings": [[0.0] * 3]}), self.assertRaises(ValueError):
+        with (
+            patch.object(models, "ollama_request", return_value={"embeddings": [[0.0] * 3]}),
+            self.assertRaises(ValueError),
+        ):
             models.embed(["leave"], "document")
 
     def test_answers_stream_and_model_failures_hide_details(self):
-        parts = [{"message": {"content": "24"}, "done": False},
-                 {"message": {"content": ""}, "done": True, "prompt_eval_count": 9, "eval_count": 1, "done_reason": "stop"}]
+        parts = [
+            {"message": {"content": "24"}, "done": False},
+            {"message": {"content": ""}, "done": True, "prompt_eval_count": 9, "eval_count": 1, "done_reason": "stop"},
+        ]
         usage = {}
         with patch.object(models, "ollama_stream", return_value=iter(parts)):
             self.assertEqual(list(models.stream_chat([], usage)), ["24"])
         self.assertEqual((usage["input_tokens"], usage["finish_reason"]), (9, "stop"))
-        with patch.object(models, "ollama_stream", side_effect=OSError("private")), self.assertRaises(UnavailableError) as error:
+        with (
+            patch.object(models, "ollama_stream", side_effect=OSError("private")),
+            self.assertRaises(UnavailableError) as error,
+        ):
             list(models.stream_chat([], {}))
         self.assertNotIn("private", str(error.exception))
 
@@ -133,14 +155,17 @@ class DatabaseDownTests(ServerCase):
     documents = DocumentStore("postgresql://nobody@127.0.0.1:1/none", "unused")
 
     def test_only_document_chat_is_unavailable(self):
-        self.assertEqual(self.request_error("/api/v1/collections")[0], 503)
-        self.assertEqual(self.client._request("GET", "/api/v1/runs"), [])
+        with self.assertRaises(ObservatoryAPIError) as error:
+            self.client.collections()
+        self.assertEqual(error.exception.status, 503)
+        self.assertEqual(self.client.runs(), [])
 
 
 @unittest.skipUnless(postgres_available(), "PostgreSQL with pgvector is not running")
 class DocumentChatTests(ServerCase):
     def setUp(self):
         import psycopg
+
         schema = f"test_{uuid.uuid4().hex}"
         with psycopg.connect(DSN, autocommit=True) as db:
             db.execute("CREATE EXTENSION IF NOT EXISTS vector")
@@ -160,11 +185,12 @@ class DocumentChatTests(ServerCase):
     @staticmethod
     def drop_schema(schema):
         import psycopg
+
         with psycopg.connect(DSN, autocommit=True) as db:
             db.execute(f"DROP SCHEMA {schema} CASCADE")
 
     def upload(self, name="leave policy.csv", content=b"Policy,Days\nAnnual leave,24\n"):
-        path = Path(self.tmp.name)/name
+        path = Path(self.tmp.name) / name
         path.write_bytes(content)
         return self.client.upload_document(self.collection, path)
 
@@ -195,8 +221,10 @@ class DocumentChatTests(ServerCase):
         self.upload()
         self.jobs.process_one()
         history = [{"role": "user", "content": "annual leave?"}, {"role": "assistant", "content": "24 days"}]
-        with patch("observatory.services.chat.embed", side_effect=fake_embed) as embed, \
-                patch("observatory.services.chat.stream_chat", side_effect=lambda messages, usage: iter(())) as stream:
+        with (
+            patch("observatory.services.chat.embed", side_effect=fake_embed) as embed,
+            patch("observatory.services.chat.stream_chat", side_effect=lambda *_: iter(())) as stream,
+        ):
             with self.assertRaises(RuntimeError):
                 self.client.ask(self.collection, "why?", history)
         self.assertEqual(embed.call_args.args[0], ["annual leave?\nwhy?"])
@@ -208,7 +236,7 @@ class DocumentChatTests(ServerCase):
         self.upload()
         self.jobs.process_one()
 
-        def broken(messages, usage):
+        def broken(*_):
             yield "24"
             raise RuntimeError("private")
 
@@ -221,18 +249,23 @@ class DocumentChatTests(ServerCase):
         broken = self.upload("broken.pdf", b"not a pdf")
         self.jobs.process_one()
         self.assertEqual(self.client.job(broken["job_id"])["status"], "FAILED")
-        self.assertIn("while reading the file", self.client.documents(self.collection)[0]["error"])
-        self.upload("broken.pdf", b"not a pdf")
+        self.assertIn("while reading the file", self.client.document(broken["id"])["error"])
+        retried = self.upload("broken.pdf", b"not a pdf")
         document = self.upload()
         with self.assertRaisesRegex(ValueError, "already in the collection"):
             self.upload()
         with self.assertRaisesRegex(ValueError, "Unsupported format"):
             self.upload("a.exe")
+        with self.assertRaisesRegex(ValueError, "at most 10 MiB"):
+            self.upload("huge.txt", b"x" * (10 * 1024 * 1024 + 1))
         self.assertEqual(len(self.client.documents(self.collection)), 2)
+        self.client.delete_document(retried["id"])
+        self.assertEqual(len(self.client.documents(self.collection)), 1)
+        self.assertEqual(self.client.get_or_create_collection("Policies"), self.collection)
         self.assertTrue(self.documents.path(document).exists())
-        self.client._open("DELETE", f"/api/v1/collections/{self.collection}").close()
+        self.client.delete_collection(self.collection)
         self.assertFalse(self.documents.path(document).exists())
-        self.assertEqual(self.client._request("GET", "/api/v1/collections"), [])
+        self.assertEqual(self.client.collections(), [])
 
     def test_a_full_queue_leaves_no_document_behind(self):
         for _ in range(8):

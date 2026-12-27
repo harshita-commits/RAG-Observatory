@@ -3,7 +3,7 @@ import json
 import os
 import sys
 
-STRATEGIES = ("tfidf", "bm25", "rrf")
+from .limits import SPLITS, STRATEGIES
 
 
 def use_utf8_console():
@@ -17,7 +17,7 @@ def use_utf8_console():
 
 
 def add_run_options(parser):
-    parser.add_argument("--split", choices=["dev", "test"], default="dev")
+    parser.add_argument("--split", choices=SPLITS, default="dev")
     parser.add_argument("--mode", choices=["offline", "live"], default="offline")
     parser.add_argument("--mlflow", action="store_true")
     parser.add_argument("--ragas", action="store_true")

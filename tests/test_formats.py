@@ -1,23 +1,27 @@
 import importlib.util
 import io
 import unittest
-from observatory.rag.documents import extract, chunks_from_files
+
+from observatory.rag.documents import chunks_from_files, extract
 
 
 def text_pdf():
     content = b"BT /F1 12 Tf 50 700 Td (Annual leave is 24 days.) Tj ET"
-    objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-        f"<< /Length {len(content)} >>\nstream\n".encode()+content+b"\nendstream"]
+        f"<< /Length {len(content)} >>\nstream\n".encode() + content + b"\nendstream",
+    ]
     data, offsets = b"%PDF-1.4\n", [0]
     for index, obj in enumerate(objects, 1):
         offsets.append(len(data))
-        data += f"{index} 0 obj\n".encode()+obj+b"\nendobj\n"
+        data += f"{index} 0 obj\n".encode() + obj + b"\nendobj\n"
     xref = len(data)
     data += b"xref\n0 6\n0000000000 65535 f \n"
     data += b"".join(f"{offset:010d} 00000 n \n".encode() for offset in offsets[1:])
-    return data+f"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF".encode()
+    return data + f"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF".encode()
 
 
 class FormatTests(unittest.TestCase):
@@ -28,11 +32,13 @@ class FormatTests(unittest.TestCase):
         self.assertNotIn("secret", html)
         self.assertIn("24 days", html)
         for name, content in (("a.exe", b"x"), ("a.txt", b"")):
-            with self.assertRaises(ValueError): extract(name, content)
+            with self.assertRaises(ValueError):
+                extract(name, content)
 
     @unittest.skipUnless(importlib.util.find_spec("pymupdf"), "optional PDF parser missing")
     def test_real_pdf_text_and_explicit_ocr_requirement(self):
         import pymupdf
+
         self.assertIn("24 days", extract("a.pdf", text_pdf())[0]["text"])
         self.assertEqual(extract("a.pdf", text_pdf())[0]["page"], 1)
         blank = pymupdf.open()
@@ -43,10 +49,11 @@ class FormatTests(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec("docx"), "optional DOCX parser missing")
     def test_real_docx_paragraphs_and_tables(self):
         from docx import Document
+
         document = Document()
         document.add_paragraph("Leave entitlement")
         table = document.add_table(rows=1, cols=2)
-        table.cell(0,0).text, table.cell(0,1).text = "Annual", "24 days"
+        table.cell(0, 0).text, table.cell(0, 1).text = "Annual", "24 days"
         data = io.BytesIO()
         document.save(data)
         result = extract("a.docx", data.getvalue())
@@ -56,6 +63,7 @@ class FormatTests(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec("openpyxl"), "optional XLSX parser missing")
     def test_real_xlsx_preserves_sheet_and_row(self):
         from openpyxl import Workbook
+
         workbook = Workbook()
         workbook.active.title = "Policies"
         workbook.active.append(["Policy", "Days"])
@@ -71,6 +79,7 @@ class FormatTests(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec("pptx"), "optional PPTX parser missing")
     def test_real_pptx_preserves_slide_number(self):
         from pptx import Presentation
+
         deck = Presentation()
         slide = deck.slides.add_slide(deck.slide_layouts[0])
         slide.shapes.title.text = "Annual leave is 24 days"
@@ -85,4 +94,5 @@ class FormatTests(unittest.TestCase):
             chunks_from_files([("a.txt", b"one"), ("a.txt", b"two")], "dataset")
 
 
-if __name__ == "__main__": unittest.main()
+if __name__ == "__main__":
+    unittest.main()

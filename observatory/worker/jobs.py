@@ -51,6 +51,7 @@ class Jobs:
                 use_ragas=request["ragas"],
                 benchmark_data=self.store.benchmark(request["dataset_id"]),
                 progress=progress,
+                validated=True,
             )
         return evaluate_external(
             self.store,
@@ -60,6 +61,7 @@ class Jobs:
             request["ragas"],
             request["mlflow"],
             progress,
+            validated=True,
         )
 
     def process_one(self):

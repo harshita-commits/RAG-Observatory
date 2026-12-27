@@ -4,26 +4,23 @@ import base64
 
 from ..evaluation.benchmark import load, validate
 from ..evaluation.external import benchmark_cases
+from ..limits import MAX_CHUNKS, MAX_DATASET_CASES, MAX_FILES
 from ..rag.documents import chunks_from_files
 from ..storage.sqlite import ROOT
 
-MAX_CHUNKS = 10000
-MAX_CASES = 1000
-MAX_FILES = 100
-
 
 def seed_benchmarks(store):
-    store.register_benchmark(load())
+    store.register_benchmark(load(), validated=True)
     example = ROOT / "examples" / "benchmark.json"
     if example.exists():
-        store.register_benchmark(load(example))
+        store.register_benchmark(load(example), validated=True)
 
 
 def register_dataset(store, data):
     validate(data, require_cases=False)
-    if len(data["documents"]) > MAX_CHUNKS or len(data["cases"]) > MAX_CASES:
-        raise ValueError(f"Local dataset limits: {MAX_CHUNKS:,} chunks and {MAX_CASES:,} labeled cases")
-    return {"id": store.register_benchmark(data)}
+    if len(data["documents"]) > MAX_CHUNKS or len(data["cases"]) > MAX_DATASET_CASES:
+        raise ValueError(f"Local dataset limits: {MAX_CHUNKS:,} chunks and {MAX_DATASET_CASES:,} labeled cases")
+    return {"id": store.register_benchmark(data, validated=True)}
 
 
 def _decode_files(files):
@@ -49,7 +46,7 @@ def import_uploads(store, data):
     except Exception as exc:
         # Third-party parsers raise many types on corrupt files; expose only the type.
         raise ValueError(f"{type(exc).__name__}: file could not be processed") from exc
-    return {"id": store.register_benchmark(benchmark), "benchmark": benchmark}
+    return {"id": store.register_benchmark(benchmark, validated=False), "benchmark": benchmark}
 
 
 def dataset_questions(store, identifier, split):

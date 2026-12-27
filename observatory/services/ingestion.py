@@ -7,16 +7,19 @@ from ..errors import UnavailableError
 from ..llm.client import embed
 from ..llm.providers import capabilities, settings
 from ..rag.chunking import make_chunks
+from ..rag.documents import validate_upload_bytes
 from ..rag.extraction import FORMATS, extract_elements
 
 
 def add_document(documents, jobs, collection_id, name, content, vision):
     """Store one file and queue its ingestion."""
     name = Path(name.replace("\\", "/")).name
-    if Path(name).suffix.lower() not in FORMATS:
+    suffix = Path(name).suffix.lower()
+    if suffix not in FORMATS:
         raise ValueError(f"Unsupported format. Supported: {', '.join(sorted(FORMATS))}")
     if not content:
         raise ValueError("The file is empty")
+    validate_upload_bytes(suffix, content)
     if vision and not capabilities()["vision_ready"]:
         raise ValueError(
             f"The vision model {settings()['vision_model']} is not available; pull it or upload without vision"

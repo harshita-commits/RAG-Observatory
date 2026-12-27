@@ -7,6 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Form, Request, UploadFile
 from fastapi.responses import StreamingResponse
 
+from ..limits import MAX_FILE_BYTES
 from ..services.chat import chat
 from ..services.ingestion import add_document
 from ..storage.documents import DocumentStore
@@ -57,7 +58,7 @@ def upload_document(
     vision: Annotated[bool, Form(description="Also describe diagrams and read tables from images; slow")] = False,
 ) -> schemas.StoredDocument:
     """Queue a file for ingestion. Follow progress at `/jobs/{job_id}`; scanned pages are read with OCR."""
-    return add_document(documents, jobs, collection_id, file.filename or "", file.file.read(), vision)
+    return add_document(documents, jobs, collection_id, file.filename or "", file.file.read(MAX_FILE_BYTES + 1), vision)
 
 
 @router.get("/documents/{document_id}")

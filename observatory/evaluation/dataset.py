@@ -1,5 +1,7 @@
 """Small, authored benchmark. No external downloads or private data."""
 
+from ..limits import ABSTENTION_TEXT
+
 DOCUMENTS = [
     (
         "sla",
@@ -202,7 +204,7 @@ CASES = [
         "unanswerable",
         "What is the CEO's personal phone number?",
         [],
-        "I do not know based on the available evidence.",
+        ABSTENTION_TEXT,
     ),
     (
         "q22",
@@ -210,7 +212,7 @@ CASES = [
         "unanswerable",
         "What is the price of the Enterprise plan?",
         [],
-        "I do not know based on the available evidence.",
+        ABSTENTION_TEXT,
     ),
     (
         "q23",

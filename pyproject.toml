@@ -24,8 +24,7 @@ observatory = ["static/*"]
 [tool.ruff]
 line-length = 120
 target-version = "py311"
-# Tests are migrated to the new package layout separately.
-extend-exclude = ["tests", "*.ipynb", "*.md"]
+extend-exclude = ["*.ipynb", "*.md"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B"]

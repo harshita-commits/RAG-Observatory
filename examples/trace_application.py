@@ -38,7 +38,7 @@ def main():
                 span.record_count(len(documents))
                 span.record_attribute("retriever", "synthetic-keyword-match")
                 span.record_attribute("query", question)
-                span.record_attribute("document_ids", ",".join(str(index + 1) for index, _ in enumerate(documents)))
+                span.record_attribute("document_ids", ",".join(str(i) for i in range(1, len(documents) + 1)))
                 span.record_metric("query_characters", len(question))
                 span.record_metric("context_characters", len("\n".join(documents)))
                 span.record_content("question", question)

@@ -1,13 +1,13 @@
 """API endpoints. Handlers are synchronous, so FastAPI runs them in its thread pool."""
 
 import importlib.util
-import os
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request
 
 from ..errors import NotFoundError
 from ..evaluation.experiment import compare, drift_report
+from ..limits import LIMITS
 from ..llm.providers import capabilities
 from ..rag.documents import FORMATS
 from ..services.datasets import dataset_questions, import_uploads, register_dataset
@@ -15,15 +15,7 @@ from . import schemas
 from .dependencies import JobsDep, StoreDep
 from .security import require_token
 
-OPTIONAL_MODULES = ("mlflow", "ragas", "openai", "pymupdf", "docx", "pptx", "openpyxl")
-LIMITS = {
-    "file_mib": 10,
-    "total_upload_mib": 20,
-    "chunks": 10000,
-    "cases_per_job": 500,
-    "pending_jobs": 8,
-    "workers": 1,
-}
+OPTIONAL_MODULES = ("mlflow", "ragas")
 
 router = APIRouter(responses={"4XX": {"model": schemas.ErrorResponse}})
 write = APIRouter(dependencies=[Depends(require_token)])
@@ -51,7 +43,6 @@ def session(request: Request, token_only: bool = False) -> dict[str, Any]:
         "limits": LIMITS,
         "capabilities": {
             **capabilities(),
-            "openai_key_configured": bool(os.environ.get("OPENAI_API_KEY")),
             **{module: importlib.util.find_spec(module) is not None for module in OPTIONAL_MODULES},
         },
     }
@@ -116,6 +107,11 @@ def get_job(job_id: str, store: StoreDep) -> schemas.Job:
 @router.get("/runs", tags=["results"])
 def list_runs(store: StoreDep, limit: Limit = 100, offset: Offset = 0) -> list[dict[str, Any]]:
     return store.runs(limit, offset)
+
+
+@router.get("/runs/{run_id}", tags=["results"])
+def get_run(run_id: str, store: StoreDep) -> dict[str, Any]:
+    return store.run(run_id)
 
 
 @router.get("/traces", tags=["results"])

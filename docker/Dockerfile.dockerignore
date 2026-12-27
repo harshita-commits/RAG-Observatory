@@ -4,7 +4,5 @@
 !observatory/**
 !examples/
 !examples/**
-!tests/
-!tests/**
 **/__pycache__/
 **/*.pyc

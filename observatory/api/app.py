@@ -49,16 +49,17 @@ def _describe(error):
 
 def add_error_handlers(app):
     @app.exception_handler(RequestValidationError)
-    def invalid_request(request, exc):
+    def invalid_request(_, exc):
         details = [_describe(error) for error in exc.errors()]
         return error_response(400, "; ".join(d["message"] for d in details[:3]), details)
 
     @app.exception_handler(HTTPException)
-    def http_error(request, exc):
+    def http_error(_, exc):
         return error_response(exc.status_code, exc.detail)
 
     @app.exception_handler(Exception)
-    def unexpected_error(request, exc):
+    def unexpected_error(*args):
+        del args
         # The server log has the traceback; messages may contain request data.
         return error_response(500, "Internal server error")
 
@@ -69,7 +70,7 @@ def add_error_handlers(app):
         (QueueFullError, 429),
         (UnavailableError, 503),
     ):
-        app.add_exception_handler(kind, lambda request, exc, status=status: error_response(status, str(exc)))
+        app.add_exception_handler(kind, lambda _, exc, status=status: error_response(status, str(exc)))
 
 
 def add_request_guard(app):
@@ -95,7 +96,7 @@ def create_app(store, start_worker=True, documents=None):
     jobs = Jobs(store, documents)
 
     @asynccontextmanager
-    async def lifespan(app):
+    async def lifespan(_):
         seed_benchmarks(store)
         if start_worker:
             jobs.start()

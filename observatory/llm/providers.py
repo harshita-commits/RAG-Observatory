@@ -39,16 +39,41 @@ def ollama_stream(path, data):
             yield json.loads(line)
 
 
+def ollama_chat_options(temperature=0, max_tokens=None):
+    options = {
+        "temperature": temperature,
+        "num_ctx": 8192,
+        "num_thread": int(os.environ.get("OLLAMA_NUM_THREADS", "4")),
+    }
+    if max_tokens is not None:
+        options["num_predict"] = max_tokens
+    return options
+
+
+def openai_client():
+    from openai import OpenAI
+
+    return OpenAI(max_retries=2, timeout=60)
+
+
 def capabilities():
     config = settings()
     if config["provider"] == "openai":
-        ready = bool(os.environ.get("OPENAI_API_KEY"))
+        has_key = bool(os.environ.get("OPENAI_API_KEY"))
+        has_openai = importlib.util.find_spec("openai") is not None
+        has_judge_deps = (
+            importlib.util.find_spec("ragas") is not None and importlib.util.find_spec("langchain_openai") is not None
+        )
         return {
             **config,
-            "generation_ready": ready and importlib.util.find_spec("openai") is not None,
-            "judge_ready": ready,
-            "vision_ready": ready,
-            "provider_status": "API key configured" if ready else "Set OPENAI_API_KEY",
+            "generation_ready": has_key and has_openai,
+            "judge_ready": has_key and has_judge_deps,
+            "vision_ready": has_key and has_openai,
+            "provider_status": "API key configured"
+            if has_key and has_openai
+            else "Set OPENAI_API_KEY"
+            if not has_key
+            else "Install openai package",
         }
     try:
         models = {m["name"] for m in ollama_request("/api/tags", timeout=2).get("models", [])}
@@ -57,7 +82,11 @@ def capabilities():
             return name in models or (":" not in name and name + ":latest" in models)
 
         missing = sorted(
-            {config[key] for key in ("generator_model", "judge_model", "embedding_model") if not present(config[key])}
+            {
+                config[key]
+                for key in ("generator_model", "judge_model", "embedding_model", "vision_model")
+                if not present(config[key])
+            }
         )
         return {
             **config,
@@ -67,7 +96,6 @@ def capabilities():
             "provider_status": "Pull missing models: " + ", ".join(missing)
             if missing
             else "All configured local models are ready",
-            "available_models": sorted(models),
         }
     except (OSError, ValueError, KeyError):
         return {

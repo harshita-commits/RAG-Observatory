@@ -242,6 +242,7 @@ The existing-generation step executes where your application calls the SDK, not 
 | GET | `/api/v1/jobs` | Latest 30 public job statuses |
 | GET | `/api/v1/jobs/{id}` | Progress, terminal status and resulting run ID |
 | GET | `/api/v1/runs?limit=100&offset=0` | Paginated experiment reports |
+| GET | `/api/v1/runs/{id}` | Single experiment report |
 | GET | `/api/v1/traces?run={id}&limit=100&offset=0` | Paginated per-question records |
 | GET | `/api/v1/trace/{id}` | Full trace record |
 | GET | `/api/v1/compare?baseline={id}&candidate={id}` | Paired recall comparison |

@@ -4,16 +4,18 @@ import hashlib
 import json
 import math
 
+from ..limits import MAX_CASES_PER_JOB, SPLITS
 from ..llm.integrations import RagasJudge, extract_citations, tracking
 from ..llm.providers import require_provider, settings
+from ..rag.retrieval import format_context
 from .benchmark import required_text, validate
 from .runs import (
-    format_context,
     log_run,
     new_run,
+    record_ragas,
+    record_score,
     retrieval_candidates,
     save_run,
-    score_answer,
     summarize_run,
     tracked_run,
 )
@@ -22,8 +24,8 @@ from .telemetry import Trace
 
 
 def validate_records(records):
-    if not isinstance(records, list) or not 1 <= len(records) <= 500:
-        raise ValueError("Provide between 1 and 500 evaluation records per batch")
+    if not isinstance(records, list) or not 1 <= len(records) <= MAX_CASES_PER_JOB:
+        raise ValueError(f"Provide between 1 and {MAX_CASES_PER_JOB} evaluation records per batch")
     ids = set()
     for row in records:
         if not isinstance(row, dict):
@@ -65,19 +67,19 @@ def validate_records(records):
 
 def benchmark_cases(benchmark, split):
     validate(benchmark)
-    if split not in ("dev", "test"):
+    if split not in SPLITS:
         raise ValueError("split must be dev or test")
     selected = [case for case in benchmark["cases"] if case["split"] == split]
-    if not 1 <= len(selected) <= 500:
-        raise ValueError("Selected split must contain between 1 and 500 labeled questions")
+    if not 1 <= len(selected) <= MAX_CASES_PER_JOB:
+        raise ValueError(f"Selected split must contain between 1 and {MAX_CASES_PER_JOB} labeled questions")
     return selected
 
 
 def prediction_records(benchmark, split, predictions):
     """Join caller predictions to saved labels without exposing labels to generation."""
     selected = benchmark_cases(benchmark, split)
-    if not isinstance(predictions, list) or not 1 <= len(predictions) <= 500:
-        raise ValueError("Provide between 1 and 500 predictions")
+    if not isinstance(predictions, list) or not 1 <= len(predictions) <= MAX_CASES_PER_JOB:
+        raise ValueError(f"Provide between 1 and {MAX_CASES_PER_JOB} predictions")
     cases = {case["id"]: case for case in selected}
     seen, records = set(), []
     for prediction in predictions:
@@ -169,31 +171,7 @@ def _new_result(row, project, pipeline_config, trace_id):
     }
 
 
-def _score(trace, result):
-    with trace.span("evaluate.retrieval_and_proxies", "EVALUATOR") as span:
-        relevant = result["relevant_ids"]
-        metrics, abstained = score_answer(
-            result["answer"], result["reference"], result["retrieved"], relevant, result["citations"]
-        )
-        flags = (
-            ("retrieval_miss", relevant and metrics["recall_at_k"] < 1),
-            ("abstained", abstained),
-            ("unsupported_answer", not relevant and not abstained),
-        )
-        result["flags"].extend(name for name, raised in flags if raised)
-        result["metrics"] = metrics
-        span["outputs"] = metrics.copy()
-
-
-def _judge(trace, result, judge):
-    with trace.span("evaluate.ragas", "EVALUATOR") as span:
-        contexts = [d["text"] for d in result["retrieved"]]
-        scores = judge.score(result["question"], result["answer"], contexts, result["reference"])
-        result["metrics"].update(scores)
-        span["outputs"] = scores
-
-
-def evaluate_record(row, project, pipeline_config, mlflow=None, judge=None):
+def evaluate_record(row, project, pipeline_config, mlflow=None, judge=None, judge_model=None):
     trace = Trace(mlflow)
     result = _new_result(row, project, pipeline_config, trace.id)
     inputs = {
@@ -203,9 +181,9 @@ def evaluate_record(row, project, pipeline_config, mlflow=None, judge=None):
     }
     try:
         with trace.span("evaluate.external", "EVALUATOR", inputs) as root:
-            _score(trace, result)
-            if judge and row["relevant_ids"]:
-                _judge(trace, result, judge)
+            record_score(trace, result)
+            if judge:
+                record_ragas(trace, result, judge, judge_model)
             root["outputs"] = {"answer": result["answer"], "metrics": result["metrics"]}
     except Exception as exc:
         result.update(status="ERROR", error_type=type(exc).__name__)
@@ -215,12 +193,15 @@ def evaluate_record(row, project, pipeline_config, mlflow=None, judge=None):
     return result
 
 
-def evaluate_external(store, project, records, pipeline_config=None, use_ragas=False, use_mlflow=False, progress=None):
-    validate_records(records)
-    if not isinstance(project, str) or not project.strip():
-        raise ValueError("project is required")
-    if use_ragas:
-        require_provider(judge=True)
+def evaluate_external(
+    store, project, records, pipeline_config=None, use_ragas=False, use_mlflow=False, progress=None, validated=False
+):
+    if not validated:
+        validate_records(records)
+        if not isinstance(project, str) or not project.strip():
+            raise ValueError("project is required")
+        if use_ragas:
+            require_provider(judge=True)
     judge = RagasJudge() if use_ragas else None
     mlflow = tracking() if use_mlflow else None
     pipeline_config = pipeline_config or {}
@@ -243,7 +224,7 @@ def evaluate_external(store, project, records, pipeline_config=None, use_ragas=F
             mlflow.log_dict(config, "pipeline_config.json")
         results = []
         for index, row in enumerate(records, 1):
-            results.append(evaluate_record(row, project, pipeline_config, mlflow, judge))
+            results.append(evaluate_record(row, project, pipeline_config, mlflow, judge, config["judge_model"]))
             if progress:
                 progress(index, len(records))
         summarize_run(run, results)

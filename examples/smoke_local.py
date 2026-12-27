@@ -23,8 +23,7 @@ def main():
     print(json.dumps(result, indent=2), flush=True)
     if result["status"] != "COMPLETE":
         raise RuntimeError("Local generation/evaluation failed; inspect the run traces")
-    runs = client._request("GET", "/api/v1/runs")
-    run = next(r for r in runs if r["id"] == result["run_id"])
+    run = client.run(result["run_id"])
     scores = {k: v for k, v in run["summary"].items() if k.startswith("ragas_")}
     if len(scores) != 3 or not run["mlflow_run_id"] or run["config"].get("provider") != "ollama":
         raise RuntimeError("Expected three real local RAGAS metrics and an MLflow run")

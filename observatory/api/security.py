@@ -6,10 +6,9 @@ from typing import Annotated
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import APIKeyHeader
 
-from ..application_traces import MAX_TRACE_BYTES
+from ..limits import MAX_BODY_BYTES, MAX_TRACE_BYTES
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost"}
-MAX_BODY_BYTES = 30 * 1024 * 1024
 
 token_header = APIKeyHeader(name="X-Observatory-Token", auto_error=False)
 

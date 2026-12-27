@@ -144,19 +144,26 @@ def _embedded_image(pdf, reference, name, location, use_vision):
 def _extract_spreadsheet(path, name, suffix, use_vision):
     import pandas as pd
 
+    elements, image_elements = [], []
     if suffix in {".csv", ".tsv"}:
         separator = "\t" if suffix == ".tsv" else ","
         sheets = {"": pd.read_csv(path, header=None, sep=separator, encoding_errors="replace")}
+    elif suffix in {".xlsx", ".xlsm"}:
+        from openpyxl import load_workbook
+
+        workbook = load_workbook(path, data_only=True, keep_links=False)
+        try:
+            sheets = {sheet.title: pd.DataFrame(list(sheet.values)) for sheet in workbook.worksheets}
+            image_elements = _workbook_images(workbook, name, use_vision)
+        finally:
+            workbook.close()
     else:
         sheets = pd.read_excel(path, sheet_name=None, header=None)
-    elements = []
     for sheet, frame in sheets.items():
         frame = frame.dropna(how="all").dropna(axis=1, how="all")
         if not frame.empty:
             elements += _sheet_elements(frame, name, f"sheet {sheet}" if sheet else "")
-    if suffix in {".xlsx", ".xlsm"}:
-        elements += _spreadsheet_images(path, name, use_vision)
-    return elements
+    return elements + image_elements
 
 
 def _sheet_elements(frame, name, location):
@@ -171,11 +178,9 @@ def _sheet_elements(frame, name, location):
     return elements + [Element("table", name, location, header=header if body else [], rows=body or [header])]
 
 
-def _spreadsheet_images(path, name, use_vision):
-    from openpyxl import load_workbook
-
+def _workbook_images(workbook, name, use_vision):
     elements = []
-    for sheet in load_workbook(path).worksheets:
+    for sheet in workbook.worksheets:
         for picture in getattr(sheet, "_images", []):
             image, location = picture._data(), f"sheet {sheet.title}, near row {picture.anchor._from.row + 1}"
             text, _ = vision.read_text(image)

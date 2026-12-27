@@ -2,6 +2,7 @@ import io
 import os
 import unittest
 from unittest.mock import patch
+
 from observatory.__main__ import main
 
 
@@ -22,4 +23,5 @@ class ConsoleTests(unittest.TestCase):
             output.close()
 
 
-if __name__ == "__main__": unittest.main()
+if __name__ == "__main__":
+    unittest.main()

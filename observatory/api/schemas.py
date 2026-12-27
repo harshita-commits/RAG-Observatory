@@ -5,7 +5,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-Split = Literal["dev", "test"]
+from ..limits import MAX_CONTENT_CHARS, Split, Strategy
 
 
 class RequestModel(BaseModel):
@@ -56,7 +56,7 @@ class UploadRequest(RequestModel):
 
 class ExperimentRequest(RequestModel):
     dataset_id: str
-    strategy: Literal["bm25", "tfidf", "rrf"] = "bm25"
+    strategy: Strategy = "bm25"
     top_k: int = 3
     split: Split = "dev"
     mode: Literal["offline", "live"] = "offline"
@@ -118,7 +118,7 @@ class CollectionRequest(RequestModel):
 
 class ChatTurn(RequestModel):
     role: Literal["user", "assistant"]
-    content: str = Field(max_length=20_000)
+    content: str = Field(max_length=MAX_CONTENT_CHARS)
 
 
 class ChatRequest(RequestModel):

@@ -5,11 +5,17 @@ import math
 import re
 from collections import Counter
 
+from ..limits import ABSTENTION_TEXT, STRATEGIES
+
 STOP = set("the a an is are of for to and in on what how do does can i it my with when which who as at be".split())
 
 
 def tokens(text):
     return [w for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in STOP]
+
+
+def format_context(documents, separator="\n\n"):
+    return separator.join(f"[{d['id']}] {d['text']}" for d in documents)
 
 
 class Retriever:
@@ -48,7 +54,7 @@ class Retriever:
         return dict(values)
 
     def search(self, query, strategy="bm25", top_k=3):
-        if strategy not in {"tfidf", "bm25", "rrf"}:
+        if strategy not in STRATEGIES:
             raise ValueError("strategy must be tfidf, bm25 or rrf")
         if not 1 <= top_k <= len(self.docs):
             raise ValueError("top_k is outside the corpus bounds")
@@ -77,6 +83,6 @@ def extract_answer(question, documents):
             sentences.append((overlap, sentence, doc["id"]))
     best = sorted(sentences, key=lambda row: -row[0])[:2]
     if not best or best[0][0] < 0.24:
-        return "I do not know based on the available evidence.", []
+        return ABSTENTION_TEXT, []
     selected = [row for row in best if row[0] >= 0.24]
     return " ".join(f"{s} [{i}]" for _, s, i in selected), list(dict.fromkeys(i for _, _, i in selected))

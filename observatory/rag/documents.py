@@ -8,11 +8,18 @@ import zipfile
 from html.parser import HTMLParser
 from pathlib import Path
 
-OFFICE_FORMATS = {".docx", ".xlsx", ".pptx"}
-MAX_FILE_BYTES = 10 * 1024 * 1024
-MAX_ARCHIVE_ENTRIES = 10000
-MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
-MAX_CHUNKS = 10000
+from ..limits import (
+    MAX_ARCHIVE_BYTES,
+    MAX_ARCHIVE_ENTRIES,
+    MAX_CHUNKS,
+    MAX_FILE_BYTES,
+    MAX_FILE_MIB,
+    MAX_FILES,
+    MAX_UPLOAD_BYTES,
+    MAX_UPLOAD_MIB,
+)
+
+OFFICE_FORMATS = {".docx", ".xlsx", ".xlsm", ".pptx"}
 
 
 class TextHTMLParser(HTMLParser):
@@ -20,7 +27,7 @@ class TextHTMLParser(HTMLParser):
         super().__init__()
         self.parts, self.hidden = [], 0
 
-    def handle_starttag(self, tag, attrs):
+    def handle_starttag(self, tag, _):
         if tag in {"script", "style"}:
             self.hidden += 1
 
@@ -141,21 +148,25 @@ PARSERS = {
 FORMATS = set(PARSERS)
 
 
-def _check_archive(content):
+def check_archive(content):
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
         entries = archive.infolist()
         if len(entries) > MAX_ARCHIVE_ENTRIES or sum(i.file_size for i in entries) > MAX_ARCHIVE_BYTES:
             raise ValueError("Office archive exceeds the local decompression limit")
 
 
+def validate_upload_bytes(suffix, content):
+    if len(content) > MAX_FILE_BYTES:
+        raise ValueError(f"Each file must be at most {MAX_FILE_MIB} MiB")
+    if suffix in OFFICE_FORMATS:
+        check_archive(content)
+
+
 def extract(name, content):
     suffix = Path(name).suffix.lower()
     if suffix not in PARSERS:
         raise ValueError(f"Unsupported format {suffix or '(none)'}. Supported: {', '.join(sorted(FORMATS))}")
-    if len(content) > MAX_FILE_BYTES:
-        raise ValueError("Each file must be at most 10 MiB")
-    if suffix in OFFICE_FORMATS:
-        _check_archive(content)
+    validate_upload_bytes(suffix, content)
     try:
         sections = [
             {"text": text.strip(), **location} for text, location in PARSERS[suffix](content) if text and text.strip()
@@ -196,10 +207,10 @@ def chunks_from_files(files, name, chunk_words=300, overlap_words=50):
         or not 0 <= overlap_words < chunk_words
     ):
         raise ValueError("Require chunk_words > overlap_words >= 0")
-    if not files or len(files) > 100:
-        raise ValueError("Import between 1 and 100 files per batch")
-    if sum(len(content) for _, content in files) > 20 * 1024 * 1024:
-        raise ValueError("Total file content must be at most 20 MiB")
+    if not files or len(files) > MAX_FILES:
+        raise ValueError(f"Import between 1 and {MAX_FILES} files per batch")
+    if sum(len(content) for _, content in files) > MAX_UPLOAD_BYTES:
+        raise ValueError(f"Total file content must be at most {MAX_UPLOAD_MIB} MiB")
     documents, names = [], set()
     for source, content in files:
         source = source.replace("\\", "/")

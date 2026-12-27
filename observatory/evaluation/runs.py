@@ -6,13 +6,16 @@ import platform
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
+from ..limits import ABSTENTION_MARKER
 from .statistics import interval, lexical_f1, quantile, retrieval_metrics
 
 PACKAGE = Path(__file__).resolve().parents[1]
 
 
+@lru_cache(maxsize=1)
 def code_fingerprint():
     digest = hashlib.sha256()
     for path in sorted(PACKAGE.rglob("*.py")):
@@ -34,10 +37,6 @@ def new_run(config, dataset_hash, dataset, warning):
     }
 
 
-def format_context(documents, separator="\n\n"):
-    return separator.join(f"[{d['id']}] {d['text']}" for d in documents)
-
-
 def retrieval_candidates(documents):
     return [
         {
@@ -55,7 +54,7 @@ def retrieval_candidates(documents):
 def score_answer(answer, reference, documents, relevant_ids, citations):
     """Return deterministic metrics and whether the answer abstained."""
     retrieved_ids = [d["id"] for d in documents]
-    abstained = "i do not know" in answer.lower()
+    abstained = ABSTENTION_MARKER in answer.lower()
     metrics = retrieval_metrics(retrieved_ids, relevant_ids)
     # Surface validity of citation IDs is not a semantic faithfulness score.
     metrics["citation_validity_proxy"] = (
@@ -64,6 +63,36 @@ def score_answer(answer, reference, documents, relevant_ids, citations):
     metrics["lexical_f1_proxy"] = lexical_f1(answer, reference)
     metrics["abstention_accuracy"] = float(abstained) if not relevant_ids else None
     return metrics, abstained
+
+
+def record_score(trace, record):
+    with trace.span("evaluate.retrieval_and_proxies", "EVALUATOR") as span:
+        relevant = record["relevant_ids"]
+        metrics, abstained = score_answer(
+            record["answer"], record["reference"], record["retrieved"], relevant, record["citations"]
+        )
+        flags = (
+            ("abstained", abstained),
+            ("retrieval_miss", relevant and metrics["recall_at_k"] < 1),
+            ("false_abstention", relevant and abstained),
+            ("unsupported_answer", not relevant and not abstained),
+        )
+        record["flags"].extend(name for name, raised in flags if raised)
+        record["metrics"] = metrics
+        span["outputs"] = metrics.copy()
+
+
+def record_ragas(trace, record, judge, judge_model=None):
+    inputs = {"judge_model": judge_model} if judge_model else None
+    with trace.span("evaluate.ragas", "EVALUATOR", inputs) as span:
+        # Context recall has no meaningful reference evidence for unanswerables.
+        if not record["relevant_ids"]:
+            span["outputs"] = {"skipped": "unanswerable; evaluated separately for abstention"}
+            return
+        contexts = [d["text"] for d in record["retrieved"]]
+        scores = judge.score(record["question"], record["answer"], contexts, record["reference"])
+        record["metrics"].update(scores)
+        span["outputs"] = scores
 
 
 def _total(records, key):

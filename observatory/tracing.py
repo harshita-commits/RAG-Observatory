@@ -2,7 +2,6 @@
 
 import json
 import logging
-import math
 import queue
 import threading
 import time
@@ -11,27 +10,53 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.request import Request
 
+from ._http import fetch_session_token, no_proxy_opener
 from .application_traces import (
-    CONTENT_FIELDS,
     MAX_SPANS,
     MAX_TRACE_BYTES,
-    _text,
     validate_attempts,
+    validate_attribute_entry,
     validate_candidates,
+    validate_content_entry,
+    validate_count,
+    validate_metric_entry,
+    validate_text,
 )
 
 logger = logging.getLogger(__name__)
 
 
-class ApplicationTracer:
+class TraceRecorder:
+    """Build completed application traces and pass each finished payload to `sink`."""
+
+    def __init__(self, project, sink, capture_content=False):
+        validate_text(project, "project", 120)
+        if not isinstance(capture_content, bool):
+            raise ValueError("capture_content must be a boolean")
+        self.project = project
+        self.capture_content = capture_content
+        self._sink = sink
+
+    @contextmanager
+    def trace(self, name):
+        validate_text(name, "trace name", 120)
+        trace = _ApplicationTrace(self, name)
+        try:
+            yield trace
+        except BaseException:
+            trace.status = "ERROR"
+            raise
+        finally:
+            self._sink(trace.finish())
+
+
+class ApplicationTracer(TraceRecorder):
     """Capture completed traces without sending application content by default."""
 
     def __init__(self, project, base_url="http://127.0.0.1:8000", capture_content=False, queue_size=128):
-        _text(project, "project", 120)
-        if not isinstance(capture_content, bool):
-            raise ValueError("capture_content must be a boolean")
+        super().__init__(project, self._submit, capture_content=capture_content)
         if isinstance(queue_size, bool) or not isinstance(queue_size, int) or not 1 <= queue_size <= 10000:
             raise ValueError("queue_size must be between 1 and 10000")
         url = urlsplit(base_url)
@@ -45,9 +70,7 @@ class ApplicationTracer:
             or url.fragment
         ):
             raise ValueError("Application tracing supports only a local HTTP Observatory address")
-        self.project = project
         self.base_url = base_url.rstrip("/")
-        self.capture_content = capture_content
         self._queue = queue.Queue(maxsize=queue_size)
         self._condition = threading.Condition()
         self._pending = 0
@@ -56,21 +79,9 @@ class ApplicationTracer:
         self._token = None
         self._dropped = 0
         self._failed = 0
-        self._opener = build_opener(ProxyHandler({}))
+        self._opener = no_proxy_opener()
         self._worker = threading.Thread(target=self._send_loop, name="observatory-traces", daemon=True)
         self._worker.start()
-
-    @contextmanager
-    def trace(self, name):
-        _text(name, "trace name", 120)
-        trace = _ApplicationTrace(self, name)
-        try:
-            yield trace
-        except BaseException:
-            trace.status = "ERROR"
-            raise
-        finally:
-            self._submit(trace.finish())
 
     def _submit(self, payload):
         encoded = json.dumps(payload, allow_nan=False).encode("utf-8")
@@ -109,10 +120,7 @@ class ApplicationTracer:
             self._request("POST", "/api/v1/application-traces", payload)
 
     def _refresh_token(self):
-        session = self._request("GET", "/api/v1/session?token_only=1")
-        if not isinstance(session, dict) or not isinstance(session.get("token"), str) or not session["token"]:
-            raise ValueError("Invalid session response")
-        self._token = session["token"]
+        self._token = fetch_session_token(self._opener, self.base_url, timeout=5)
 
     def _send_loop(self):
         while not self._stop.is_set() or not self._queue.empty():
@@ -191,29 +199,22 @@ class _ApplicationTrace:
         self.model_attempts = attempts
 
     def record_content(self, field, value):
-        if field not in CONTENT_FIELDS:
-            raise ValueError("Invalid content field or value")
-        if not self.tracer.capture_content:
-            return
-        if not isinstance(value, str) or len(value) > 20000:
-            raise ValueError("Invalid content field or value")
-        self.content[field] = value
+        validate_content_entry(field, value, check_value=self.tracer.capture_content)
+        if self.tracer.capture_content:
+            self.content[field] = value
 
     def record_attribute(self, key, value):
-        if not isinstance(key, str) or not key.strip() or len(key) > 120:
-            raise ValueError("attribute key must be a non-empty string of at most 120 characters")
-        if not isinstance(value, (str, int, float, bool, type(None))) or isinstance(value, float) and value != value:
-            raise ValueError("attribute value must be a primitive JSON value")
+        validate_attribute_entry(key, value)
         self.attributes[key] = value
 
     @contextmanager
     def span(self, name):
-        _text(name, "span name", 120)
+        validate_text(name, "span name", 120)
         if len(self.spans) >= MAX_SPANS:
             if not self.truncated:
                 logger.warning("Observatory trace truncated: span limit reached")
                 self.truncated = True
-            yield _IgnoredSpan()
+            yield _IgnoredSpan(self.tracer.capture_content)
             return
         started = time.perf_counter()
         item = {
@@ -274,43 +275,35 @@ class _ApplicationSpan:
         self.capture_content = capture_content
 
     def record_count(self, count):
-        if isinstance(count, bool) or not isinstance(count, int) or not 0 <= count <= 1000000:
-            raise ValueError("count must be a nonnegative integer")
+        validate_count(count)
         self.item["count"] = count
 
     def record_attribute(self, key, value):
-        if not isinstance(key, str) or not key.strip() or len(key) > 120:
-            raise ValueError("attribute key must be a non-empty string of at most 120 characters")
-        if not isinstance(value, (str, int, float, bool, type(None))) or isinstance(value, float) and value != value:
-            raise ValueError("attribute value must be a primitive JSON value")
+        validate_attribute_entry(key, value)
         self.item.setdefault("attributes", {})[key] = value
 
     def record_metric(self, key, value):
-        if not isinstance(key, str) or not key.strip() or len(key) > 120:
-            raise ValueError("metric key must be a non-empty string of at most 120 characters")
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
-            raise ValueError("metric value must be a finite nonnegative number")
+        validate_metric_entry(key, value)
         self.item.setdefault("metrics", {})[key] = value
 
     def record_content(self, field, value):
-        if field not in CONTENT_FIELDS:
-            raise ValueError("Invalid content field or value")
-        if not self.capture_content:
-            return
-        if not isinstance(value, str) or len(value) > 20000:
-            raise ValueError("Invalid content field or value")
-        self.item.setdefault("content", {})[field] = value
+        validate_content_entry(field, value, check_value=self.capture_content)
+        if self.capture_content:
+            self.item.setdefault("content", {})[field] = value
 
 
 class _IgnoredSpan:
+    def __init__(self, capture_content=False):
+        self.capture_content = capture_content
+
     def record_count(self, count):
-        pass
+        validate_count(count)
 
     def record_content(self, field, value):
-        pass
+        validate_content_entry(field, value, check_value=self.capture_content)
 
     def record_attribute(self, key, value):
-        pass
+        validate_attribute_entry(key, value)
 
     def record_metric(self, key, value):
-        pass
+        validate_metric_entry(key, value)

@@ -4,33 +4,33 @@ import os
 import re
 import time
 
+from ..limits import SPLITS, STRATEGIES
 from ..llm.integrations import PROMPT_VERSION, SYSTEM_PROMPT, RagasJudge, build_prompt, generate, tracking
 from ..llm.providers import require_provider, settings
-from ..rag.retrieval import Retriever, extract_answer, tokens
+from ..rag.retrieval import Retriever, extract_answer, format_context, tokens
 from .benchmark import fingerprint, validate
 from .benchmark import load as load_benchmark
 from .dataset import cases
 from .runs import (
-    format_context,
     log_run,
     new_run,
+    record_ragas,
+    record_score,
     retrieval_candidates,
     save_run,
-    score_answer,
     summarize_run,
     tracked_run,
 )
 from .statistics import paired_delta, psi
 from .telemetry import Trace
 
-STRATEGIES = {"bm25", "tfidf", "rrf"}
 INJECTION_PATTERN = re.compile(r"ignore previous|disregard the rules|reveal secrets|disclose passwords", re.I)
 COMPARABLE_CONFIG = ("split", "mode", "ragas", "generator_model", "judge_model", "embedding_model", "prompt_version")
 
 
 def select_cases(benchmark, strategy, top_k, split, mode, ragas):
     """Validate one experiment configuration and return the questions it covers."""
-    if strategy not in STRATEGIES or mode not in {"offline", "live"} or split not in {"dev", "test"}:
+    if strategy not in STRATEGIES or mode not in {"offline", "live"} or split not in SPLITS:
         raise ValueError("Invalid strategy, mode or split")
     selected = [c for c in benchmark["cases"] if c["split"] == split]
     if not selected:
@@ -118,7 +118,13 @@ def _generate_live(record, config):
             "status": "OK",
         }
     )
-    record["usage"].update(usage, token_source="provider", generator_cost_usd=_generation_cost(usage))
+    record["usage"].update(
+        input_tokens=usage["input_tokens"],
+        output_tokens=usage["output_tokens"],
+        model=usage["model"],
+        token_source="provider",
+        generator_cost_usd=_generation_cost(usage),
+    )
     return answer, citations
 
 
@@ -140,35 +146,6 @@ def _generate(trace, record, config):
         span["outputs"] = {"answer": answer, "citations": citations, "usage": record["usage"]}
 
 
-def _score(trace, record):
-    with trace.span("evaluate.retrieval_and_proxies", "EVALUATOR") as span:
-        relevant = record["relevant_ids"]
-        metrics, abstained = score_answer(
-            record["answer"], record["reference"], record["retrieved"], relevant, record["citations"]
-        )
-        flags = (
-            ("abstained", abstained),
-            ("retrieval_miss", relevant and metrics["recall_at_k"] < 1),
-            ("false_abstention", relevant and abstained),
-            ("unsupported_answer", not relevant and not abstained),
-        )
-        record["flags"].extend(name for name, raised in flags if raised)
-        record["metrics"] = metrics
-        span["outputs"] = metrics.copy()
-
-
-def _judge(trace, record, judge, config):
-    with trace.span("evaluate.ragas", "EVALUATOR", {"judge_model": config["judge_model"]}) as span:
-        # Context recall has no meaningful reference evidence for unanswerables.
-        if not record["relevant_ids"]:
-            span["outputs"] = {"skipped": "unanswerable; evaluated separately for abstention"}
-            return
-        contexts = [d["text"] for d in record["retrieved"]]
-        scores = judge.score(record["question"], record["answer"], contexts, record["reference"])
-        record["metrics"].update(scores)
-        span["outputs"] = scores
-
-
 def execute_case(case, retriever, config, mlflow=None, judge=None):
     trace = Trace(mlflow)
     record = _new_record(case, config, trace.id)
@@ -179,9 +156,9 @@ def execute_case(case, retriever, config, mlflow=None, judge=None):
             _guard_input(trace, record)
             _retrieve(trace, record, retriever, config)
             _generate(trace, record, config)
-            _score(trace, record)
+            record_score(trace, record)
             if judge:
-                _judge(trace, record, judge, config)
+                record_ragas(trace, record, judge, config["judge_model"])
             root["outputs"] = {key: record[key] for key in ("answer", "metrics", "flags")}
     except Exception as exc:
         record.update(status="ERROR", error_type=type(exc).__name__)
@@ -229,10 +206,18 @@ def run_experiment(
     dataset_path=None,
     benchmark_data=None,
     progress=None,
+    validated=False,
 ):
-    benchmark = validate(benchmark_data) if benchmark_data is not None else load_benchmark(dataset_path)
-    selected = select_cases(benchmark, strategy, top_k, split, mode, use_ragas)
-    if mode == "live":
+    if benchmark_data is not None:
+        benchmark = benchmark_data if validated else validate(benchmark_data)
+    else:
+        benchmark = load_benchmark(dataset_path)
+    selected = (
+        [c for c in benchmark["cases"] if c["split"] == split]
+        if validated
+        else select_cases(benchmark, strategy, top_k, split, mode, use_ragas)
+    )
+    if mode == "live" and not validated:
         require_provider(generation=True, judge=use_ragas)
     mlflow = tracking() if use_mlflow else None
     judge = RagasJudge() if use_ragas else None

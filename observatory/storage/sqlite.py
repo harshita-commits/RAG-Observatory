@@ -8,6 +8,7 @@ from pathlib import Path
 from ..application_traces import validate_application_trace
 from ..errors import NotFoundError, QueueFullError
 from ..evaluation.benchmark import fingerprint, validate
+from ..limits import MAX_PENDING_JOBS
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -95,22 +96,31 @@ class Store:
     def application_traces(self, limit=100, offset=0):
         with self.connect() as db:
             rows = db.execute(
-                "SELECT payload FROM application_traces ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?",
+                "SELECT id, json_extract(payload, '$.project'), json_extract(payload, '$.name'), "
+                "started_at, json_extract(payload, '$.duration_ms'), json_extract(payload, '$.status') "
+                "FROM application_traces ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?",
                 (limit, offset),
-            )
-            return [
-                {k: trace[k] for k in ("id", "project", "name", "started_at", "duration_ms", "status")}
-                for row in rows
-                for trace in [json.loads(row[0])]
-            ]
+            ).fetchall()
+        return [
+            {
+                "id": trace_id,
+                "project": project,
+                "name": name,
+                "started_at": started_at,
+                "duration_ms": duration_ms,
+                "status": status,
+            }
+            for trace_id, project, name, started_at, duration_ms, status in rows
+        ]
 
     def application_trace(self, identifier):
         with self.connect() as db:
             row = db.execute("SELECT payload FROM application_traces WHERE id=?", (identifier,)).fetchone()
             return json.loads(row[0]) if row else None
 
-    def register_benchmark(self, data):
-        validate(data, require_cases=False)
+    def register_benchmark(self, data, validated=False):
+        if not validated:
+            validate(data, require_cases=False)
         identifier = fingerprint(data)
         with self.connect() as db:
             db.execute(
@@ -121,17 +131,21 @@ class Store:
 
     def benchmarks(self):
         with self.connect() as db:
-            rows = db.execute("SELECT id, payload FROM benchmarks ORDER BY created_at DESC").fetchall()
+            rows = db.execute(
+                "SELECT id, name, json_array_length(payload, '$.documents'), json_array_length(payload, '$.cases'), "
+                "(SELECT COUNT(*) FROM json_each(payload, '$.cases') WHERE json_extract(value, '$.split') = 'dev'), "
+                "(SELECT COUNT(*) FROM json_each(payload, '$.cases') WHERE json_extract(value, '$.split') = 'test') "
+                "FROM benchmarks ORDER BY created_at DESC"
+            ).fetchall()
         return [
             {
-                "id": i,
-                "name": d["name"],
-                "documents": len(d["documents"]),
-                "cases": len(d["cases"]),
-                "splits": {s: sum(c["split"] == s for c in d["cases"]) for s in ("dev", "test")},
+                "id": identifier,
+                "name": name,
+                "documents": documents,
+                "cases": cases,
+                "splits": {"dev": dev_count, "test": test_count},
             }
-            for i, payload in rows
-            for d in [json.loads(payload)]
+            for identifier, name, documents, cases, dev_count, test_count in rows
         ]
 
     def benchmark(self, identifier):
@@ -141,7 +155,7 @@ class Store:
                 raise NotFoundError("Benchmark not found")
             return json.loads(row[0])
 
-    def enqueue(self, payload, max_pending=8):
+    def enqueue(self, payload, max_pending=MAX_PENDING_JOBS):
         job = {
             "id": uuid.uuid4().hex,
             "status": "QUEUED",

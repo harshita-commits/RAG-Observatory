@@ -5,17 +5,18 @@ import importlib.util
 from ..evaluation.benchmark import validate
 from ..evaluation.experiment import select_cases
 from ..evaluation.external import prediction_records, validate_records
+from ..limits import MAX_CASES_PER_JOB
 from ..llm.providers import require_provider, settings
-
-MAX_CASES_PER_JOB = 500
 
 
 def check_integrations(mode, ragas, mlflow):
     if mode == "live" or ragas:
         require_provider(generation=mode == "live", judge=ragas)
+    provider = settings()["provider"] if (mode == "live" or ragas) else None
     required = (
-        (mode == "live" and settings()["provider"] == "openai", "openai"),
-        (ragas and settings()["provider"] == "ollama", "langchain_ollama"),
+        (mode == "live" and provider == "openai", "openai"),
+        (ragas and provider == "openai", "langchain_openai"),
+        (ragas and provider == "ollama", "langchain_ollama"),
         (ragas, "ragas"),
         (mlflow, "mlflow"),
     )
@@ -54,8 +55,8 @@ def prepare_experiment(store, request):
     }
 
 
-def prepare_external(request):
-    records = validate_records(request.get("records"))
+def prepare_external(request, records_validated=False):
+    records = request.get("records") if records_validated else validate_records(request.get("records"))
     project, pipeline_config = request.get("project"), request.get("pipeline_config", {})
     if not isinstance(project, str) or not project.strip():
         raise ValueError("project is required")
@@ -77,4 +78,4 @@ def prepare_external(request):
 def prepare_predictions(store, request):
     benchmark = store.benchmark(request.get("dataset_id", ""))
     records = prediction_records(benchmark, request.get("split", "test"), request.get("predictions"))
-    return prepare_external({**request, "records": records})
+    return prepare_external({**request, "records": records}, records_validated=True)

@@ -2,13 +2,12 @@
 
 import base64
 import logging
-import os
 import time
 from contextlib import contextmanager
 from urllib.error import HTTPError
 
 from ..errors import UnavailableError
-from .providers import ollama_request, ollama_stream, settings
+from .providers import ollama_chat_options, ollama_request, ollama_stream, openai_client, settings
 
 logger = logging.getLogger(__name__)
 
@@ -31,12 +30,6 @@ def _model_call(model):
         ) from exc
 
 
-def _openai():
-    from openai import OpenAI
-
-    return OpenAI(max_retries=2, timeout=60)
-
-
 def embed(texts, purpose):
     """Embed texts; purpose is "document" when indexing and "query" when searching."""
     config = settings()
@@ -51,7 +44,7 @@ def embed(texts, purpose):
                 reply = ollama_request("/api/embed", {"model": model, "input": batch, "truncate": True})
                 vectors += reply["embeddings"]
             else:
-                reply = _openai().embeddings.create(model=model, input=batch, dimensions=EMBEDDING_DIMENSIONS)
+                reply = openai_client().embeddings.create(model=model, input=batch, dimensions=EMBEDDING_DIMENSIONS)
                 vectors += [item.embedding for item in reply.data]
     if any(len(vector) != EMBEDDING_DIMENSIONS for vector in vectors):
         raise ValueError(f"{model} must produce {EMBEDDING_DIMENSIONS}-dimensional embeddings")
@@ -88,7 +81,7 @@ def describe_image(prompt, image):
             {"type": "text", "text": prompt},
             {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{encoded}"}},
         ]
-        reply = _openai().chat.completions.create(
+        reply = openai_client().chat.completions.create(
             model=model, temperature=0, max_tokens=VISION_MAX_TOKENS, messages=[{"role": "user", "content": content}]
         )
         return (reply.choices[0].message.content or "").strip()
@@ -101,11 +94,7 @@ def stream_chat(messages, usage):
     usage.update(provider=config["provider"], model=model)
     with _model_call(model):
         if config["provider"] == "ollama":
-            options = {
-                "temperature": 0.1,
-                "num_ctx": 8192,
-                "num_thread": int(os.environ.get("OLLAMA_NUM_THREADS", "4")),
-            }
+            options = ollama_chat_options(temperature=0.1)
             for part in ollama_stream("/api/chat", {"model": model, "messages": messages, "options": options}):
                 if part.get("error"):
                     raise RuntimeError("Ollama stopped generating")
@@ -118,7 +107,7 @@ def stream_chat(messages, usage):
                         finish_reason=part.get("done_reason"),
                     )
             return
-        stream = _openai().chat.completions.create(
+        stream = openai_client().chat.completions.create(
             model=model, temperature=0.1, messages=messages, stream=True, stream_options={"include_usage": True}
         )
         for part in stream:
