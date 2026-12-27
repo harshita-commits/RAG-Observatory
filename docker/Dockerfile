@@ -1,8 +1,8 @@
 FROM python:3.12-slim
 ENV PYTHONUNBUFFERED=1 PYTHONUTF8=1 PIP_NO_CACHE_DIR=1
 WORKDIR /app
-COPY requirements-live.txt requirements-documents.txt ./
-RUN pip install -r requirements-live.txt -r requirements-documents.txt
+COPY requirements.txt ./
+RUN pip install -r requirements.txt
 COPY observatory ./observatory
 COPY examples ./examples
 COPY tests ./tests

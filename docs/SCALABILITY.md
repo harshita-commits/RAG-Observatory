@@ -22,13 +22,7 @@ Queued requests survive restart. Previously running jobs are marked `INTERRUPTED
 
 ## Local synthetic measurements
 
-Reproduce from the project directory:
-
-```powershell
-python -m benchmarks.scale --sizes 100 1000 5000 --queries 100
-```
-
-The measured run on Python 3.13.3 / Windows 11 used a fixed seed (42), 81-token synthetic chunks, a 1,000-term vocabulary plus topic terms, 100 serial queries per strategy and k=3. Results are machine/workload specific.
+A one-off run on Python 3.13.3 / Windows 11 used a fixed seed (42), 81-token synthetic chunks, a 1,000-term vocabulary plus topic terms, 100 serial queries per strategy and k=3. Results are machine/workload specific.
 
 | Evidence chunks | TF-IDF p95 | BM25 p95 | RRF p95 | Index peak Python allocations |
 | --- | --- | --- | --- | --- |
@@ -38,7 +32,7 @@ The measured run on Python 3.13.3 / Windows 11 used a fixed seed (42), 81-token 
 
 At 5,000 chunks the index build took about 1.61 seconds with tracemalloc enabled. Index memory is the Python allocation peak during construction; it excludes creation of the original corpus, native allocations and total process RSS. Queries are timed with tracemalloc disabled. There is no full-scan speedup percentage reported because an old/new timing benchmark was not run under matched conditions; score parity is tested independently.
 
-The complete measurement, environment metadata and exclusions are written to `artifacts/scale-benchmark.json`. Artifact files are ignored by Git. The numbers above are a recorded example, not a performance SLA.
+The script (`benchmarks/scale.py`) is in Git history at `2a512c7`. The numbers above are a recorded example, not a performance SLA.
 
 **Excluded:** file extraction, HTTP and JSON transfer, hosted generation, judge/embedding requests, retries, statistics/bootstrap, SQLite/artifact write throughput, concurrent users and long-running reliability. Therefore these sub-millisecond retrieval numbers are not end-to-end LLM request latencies or supported application QPS.
 
@@ -50,7 +44,7 @@ The complete measurement, environment metadata and exclusions are written to `ar
 4. Bootstrap work grows with metric count, question count and 2,000 resamples. It is not incremental.
 5. SQLite serializes writers; a network-shared SQLite file or multiple server processes are not supported deployment designs.
 6. Reports duplicate evidence across question results; retention policies, trace sampling, compression and artifact object storage are not implemented.
-7. Ingestion runs in the request handler and uses bounded in-memory parsing. It is not an isolated parser worker with hard CPU/memory timeouts. File limits do not guarantee every pathological document is cheap to parse.
+7. Benchmark imports run in the request handler; document chat ingestion shares the single background worker with experiments. Parsing is bounded and in memory, not an isolated parser worker with hard CPU/memory timeouts. File limits do not guarantee every pathological document is cheap to parse.
 8. The dashboard lists the latest 100 runs/first 100 traces; clients can paginate further, but the UI is not a large-log exploration system.
 
 ## A production evolution, not claimed as implemented

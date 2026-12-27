@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-from observatory.evaluation.dataset import cases, corpus, fingerprint
+from observatory.evaluation.dataset import cases, corpus
 from observatory.evaluation.experiment import compare, execute_case, run_experiment
 from observatory.rag.retrieval import Retriever, extract_answer
 from observatory.evaluation.statistics import interval, paired_delta, psi, retrieval_metrics
@@ -42,7 +42,6 @@ class NumericalTests(unittest.TestCase):
         ids = {d["id"] for d in corpus()}
         for case in dev+test:
             self.assertTrue(set(case["relevant_ids"]) <= ids)
-        self.assertEqual(len(fingerprint()), 64)
 
     def test_retrievers_rank_specific_evidence_and_ties_deterministically(self):
         r = Retriever(corpus())

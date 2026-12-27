@@ -1,6 +1,6 @@
 """One synthetic question through the dashboard worker, local RAGAS and MLflow.
 
-docker compose exec dashboard python examples/smoke_local.py
+docker compose -f docker/compose.yaml exec dashboard python examples/smoke_local.py
 """
 
 import json
@@ -23,7 +23,7 @@ def main():
     print(json.dumps(result, indent=2), flush=True)
     if result["status"] != "COMPLETE":
         raise RuntimeError("Local generation/evaluation failed; inspect the run traces")
-    runs = client._request("GET", "/api/runs")
+    runs = client._request("GET", "/api/v1/runs")
     run = next(r for r in runs if r["id"] == result["run_id"])
     scores = {k: v for k, v in run["summary"].items() if k.startswith("ragas_")}
     if len(scores) != 3 or not run["mlflow_run_id"] or run["config"].get("provider") != "ollama":

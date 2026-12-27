@@ -21,7 +21,7 @@ def check_integrations(mode, ragas, mlflow):
     )
     for needed, module in required:
         if needed and importlib.util.find_spec(module) is None:
-            raise ValueError(f"Missing {module}; install requirements-live.txt in the server environment")
+            raise ValueError(f"Missing {module}; install requirements.txt in the server environment")
 
 
 def _integration_flags(request):

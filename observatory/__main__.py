@@ -97,7 +97,7 @@ def main():
 
     store = Store()
     if args.command == "serve":
-        from .api.server import serve
+        from .api.app import serve
 
         serve(store, args.port)
     elif args.command == "compare":

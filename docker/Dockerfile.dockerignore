@@ -1,7 +1,5 @@
 *
-!Dockerfile
-!requirements-live.txt
-!requirements-documents.txt
+!requirements.txt
 !observatory/
 !observatory/**
 !examples/

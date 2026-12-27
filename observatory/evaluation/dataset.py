@@ -1,8 +1,5 @@
 """Small, authored benchmark. No external downloads or private data."""
 
-import hashlib
-import json
-
 DOCUMENTS = [
     (
         "sla",
@@ -244,8 +241,3 @@ def cases(split="dev"):
         for i, s, c, q, r, a in CASES
         if s == split
     ]
-
-
-def fingerprint():
-    payload = json.dumps([DOCUMENTS, CASES], sort_keys=True).encode()
-    return hashlib.sha256(payload).hexdigest()

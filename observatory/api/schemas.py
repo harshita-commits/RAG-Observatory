@@ -1,0 +1,203 @@
+"""Request and response shapes. Cross-field rules live in the evaluation package."""
+
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+Split = Literal["dev", "test"]
+
+
+class RequestModel(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    def payload(self):
+        """Exactly what the caller sent, so content hashes and defaults stay in one place."""
+        return self.model_dump(exclude_unset=True)
+
+
+class OpenRequestModel(RequestModel):
+    """Keeps caller-defined metadata such as source or page."""
+
+    model_config = ConfigDict(strict=True, extra="allow")
+
+
+class Document(OpenRequestModel):
+    id: str
+    text: str
+
+
+class Case(OpenRequestModel):
+    id: str
+    question: str
+    reference: str
+    slice: str
+    split: Split
+    relevant_ids: list[str] = Field(description="Gold document IDs; [] means unanswerable")
+
+
+class DatasetRequest(OpenRequestModel):
+    name: str
+    documents: list[Document]
+    cases: list[Case]
+
+
+class UploadedFile(RequestModel):
+    name: str
+    content_base64: str
+
+
+class UploadRequest(RequestModel):
+    name: str = "Imported documents"
+    files: list[UploadedFile]
+    chunk_words: int = 300
+    overlap_words: int = 50
+
+
+class ExperimentRequest(RequestModel):
+    dataset_id: str
+    strategy: Literal["bm25", "tfidf", "rrf"] = "bm25"
+    top_k: int = 3
+    split: Split = "dev"
+    mode: Literal["offline", "live"] = "offline"
+    ragas: bool = False
+    mlflow: bool = False
+
+
+class Context(OpenRequestModel):
+    id: str
+    text: str
+
+
+class Prediction(OpenRequestModel):
+    case_id: str
+    response: str
+    contexts: list[Context]
+    latency_ms: float | None = None
+
+
+class EvaluationRecord(Prediction):
+    question: str
+    reference: str
+    slice: str
+    relevant_ids: list[str] = Field(description="Gold document IDs; [] means unanswerable")
+
+
+class ExternalRequest(RequestModel):
+    project: str
+    pipeline_config: dict[str, Any] = {}
+    ragas: bool = False
+    mlflow: bool = False
+
+
+class EvaluationRequest(ExternalRequest):
+    records: list[EvaluationRecord]
+
+
+class PredictionRequest(ExternalRequest):
+    dataset_id: str
+    split: Split = "test"
+    predictions: list[Prediction]
+
+
+class ApplicationTraceRequest(OpenRequestModel):
+    version: Literal[1]
+    id: str
+    project: str
+    name: str
+    started_at: str
+    duration_ms: float
+    status: Literal["OK", "ERROR"]
+    truncated: bool
+    spans: list[dict[str, Any]]
+
+
+class CollectionRequest(RequestModel):
+    name: str = Field(min_length=1, max_length=120, pattern=r"\S")
+
+
+class ChatTurn(RequestModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=20_000)
+
+
+class ChatRequest(RequestModel):
+    question: str = Field(min_length=1, max_length=4000, pattern=r"\S")
+    history: list[ChatTurn] = Field(default=[], max_length=20, description="Earlier turns, oldest first")
+    top_k: int = Field(default=5, ge=1, le=20)
+
+
+class ErrorDetail(BaseModel):
+    field: str
+    message: str
+
+
+class ErrorResponse(BaseModel):
+    error: str
+    details: list[ErrorDetail] | None = None
+
+
+class Identifier(BaseModel):
+    id: str
+
+
+class UploadResponse(Identifier):
+    benchmark: dict[str, Any]
+
+
+class DatasetSummary(BaseModel):
+    id: str
+    name: str
+    documents: int
+    cases: int
+    splits: dict[Split, int]
+
+
+class Question(BaseModel):
+    id: str
+    question: str
+
+
+class DatasetQuestions(BaseModel):
+    dataset_id: str
+    split: Split
+    cases: list[Question]
+
+
+class Job(BaseModel):
+    id: str
+    status: Literal["QUEUED", "RUNNING", "COMPLETE", "FAILED", "INTERRUPTED"]
+    created_at: str
+    progress: int
+    total: int
+    run_id: str | None
+    error: str | None
+    gates: dict[str, Any] | None = None
+
+
+class Collection(BaseModel):
+    id: str
+    name: str
+    created_at: datetime
+    documents: int
+
+
+class StoredDocument(BaseModel):
+    id: str
+    collection_id: str
+    name: str
+    vision: bool
+    status: Literal["QUEUED", "PROCESSING", "READY", "FAILED"]
+    error: str | None
+    job_id: str | None
+    created_at: datetime
+    chunks: int
+
+
+class ApplicationTraceSummary(BaseModel):
+    id: str
+    project: str
+    name: str
+    started_at: str
+    duration_ms: float
+    status: Literal["OK", "ERROR"]

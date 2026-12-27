@@ -4,12 +4,13 @@ import threading
 
 from ..evaluation.experiment import run_experiment
 from ..evaluation.external import evaluate_external
+from ..services.ingestion import ingest_document
 from ..services.submissions import prepare_experiment, prepare_external, prepare_predictions
 
 
 class Jobs:
-    def __init__(self, store):
-        self.store = store
+    def __init__(self, store, documents=None):
+        self.store, self.documents = store, documents
         self.stop = threading.Event()
         self.thread = None
 
@@ -27,7 +28,18 @@ class Jobs:
     def submit_predictions(self, request):
         return self.store.enqueue(prepare_predictions(self.store, request))
 
+    def submit_ingestion(self, document_id):
+        return self.store.enqueue({"kind": "ingestion", "document_id": document_id, "total": 1})
+
     def _run(self, request, progress):
+        """Do the work and return the job fields it completes."""
+        if request["kind"] == "ingestion":
+            ingest_document(self.documents, request["document_id"], progress)
+            return {"status": "COMPLETE"}
+        run = self._evaluate(request, progress)
+        return {"status": run["status"], "run_id": run["id"], "gates": run["gates"]}
+
+    def _evaluate(self, request, progress):
         if request["kind"] == "experiment":
             return run_experiment(
                 self.store,
@@ -59,8 +71,7 @@ class Jobs:
             self.store.update_job(job["id"], progress=done, total=total)
 
         try:
-            run = self._run(job["request"], progress)
-            self.store.update_job(job["id"], status=run["status"], run_id=run["id"], gates=run["gates"])
+            self.store.update_job(job["id"], **self._run(job["request"], progress))
         except Exception as exc:
             # Type only: provider exception messages may contain sensitive request text.
             message = (

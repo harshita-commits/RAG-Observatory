@@ -6,7 +6,7 @@ Observatory can evaluate outputs your project already generated. You keep your r
 
 1. **Dashboard:** Integrations → paste a JSON array or select JSON/JSONL → Evaluate supplied outputs.
 2. **Python SDK:** `ObservatoryClient.evaluate(...)` submits existing predictions; `evaluate_pipeline(...)` executes your callback in your application process and submits the resulting predictions.
-3. **HTTP:** `POST /api/evaluations` accepts the same data contract from any language.
+3. **HTTP:** `POST /api/v1/evaluations` accepts the same data contract from any language.
 
 These are batch evaluation paths. They do not attach a live observer automatically to an existing deployment or reconstruct internal source spans. For explicitly instrumented Python applications, the separate application tracing flow below captures the original stages.
 
@@ -44,13 +44,13 @@ Candidate `text` and `source` are discarded unless `capture_content=True`; `chun
 
 The SDK delivers completed traces through a bounded, in-memory background queue. Queue overflow, oversized traces, and delivery errors are logged and counted. Additional spans beyond the 100-span limit are omitted, and the trace is marked truncated. `flush()` and `close()` return whether the queue drained; check `delivery_stats["failed"]` and `delivery_stats["dropped"]` to determine whether deliveries failed. There is no durable retry or guarantee of delivery on process exit. Create one tracer per application process, and close it on shutdown after active requests finish; a trace completed after closing is dropped. Use a separate trace for each request. Do not share a single trace across concurrent threads or asynchronous tasks; concurrent traces can share a tracer. The SDK supports loopback HTTP only; it is not a remote collector or authentication mechanism.
 
-For direct local HTTP integrations, fetch the token from `GET /api/session?token_only=1` and send it as `X-Observatory-Token` on POST requests. The token-only endpoint does not check model-provider capabilities.
+For direct local HTTP integrations, fetch the token from `GET /api/v1/session?token_only=1` and send it as `X-Observatory-Token` on POST requests. The token-only endpoint does not check model-provider capabilities.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| POST | `/api/application-traces` | Store one validated, completed version-1 trace; maximum 256 KiB |
-| GET | `/api/application-traces?limit=100&offset=0` | List trace metadata; maximum page size 200 |
-| GET | `/api/application-traces/{id}` | Read the full stored trace |
+| POST | `/api/v1/application-traces` | Store one validated, completed version-1 trace; maximum 256 KiB |
+| GET | `/api/v1/application-traces?limit=100&offset=0` | List trace metadata; maximum page size 200 |
+| GET | `/api/v1/application-traces/{id}` | Read the full stored trace |
 
 The SDK emits the contract; see `observatory/application_traces.py` for its accepted fields. These traces are separate from experiment runs, contain no quality score, and do not require labeled questions. The dashboard displays the latest 100; API clients can paginate. Correlating traces with labeled tests, framework adapters, multi-user access, retention controls, and distributed ingestion are not implemented.
 
@@ -78,7 +78,7 @@ application's predictions against that benchmark.
 
 ### Direct HTTP contract
 
-Fetch `GET /api/datasets/{dataset_id}/questions?split=test` to obtain:
+Fetch `GET /api/v1/datasets/{dataset_id}/questions?split=test` to obtain:
 
 ```json
 {
@@ -92,7 +92,7 @@ This endpoint deliberately omits references, relevance labels and corpus text.
 It is a generation/evaluation separation, not a permissions boundary: trusted
 local clients can still read the full benchmark endpoint.
 
-Submit `POST /api/predictions` with:
+Submit `POST /api/v1/predictions` with:
 
 ```json
 {
@@ -127,9 +127,9 @@ separately reviewed failure cohort using the existing full-record API.
 Missing relevant evidence must remain missing from `contexts` so retrieval
 misses are measured honestly.
 
-First fetch the token from `GET /api/session` and send it in
+First fetch the token from `GET /api/v1/session` and send it in
 `X-Observatory-Token` on the POST with `Content-Type: application/json`. The
-response is HTTP 202 with a job ID; poll `GET /api/jobs/{id}` until terminal.
+response is HTTP 202 with a job ID; poll `GET /api/v1/jobs/{id}` until terminal.
 Acceptance is not a quality pass. Refresh the dashboard to load newly completed
 runs, or open them from **Recent jobs**.
 
@@ -230,25 +230,27 @@ The existing-generation step executes where your application calls the SDK, not 
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/api/session` | Local session token, parser/provider capabilities and limits |
-| GET | `/api/datasets` | Registered immutable benchmark metadata |
-| GET | `/api/datasets/{id}` | Full benchmark JSON |
-| GET | `/api/datasets/{id}/questions?split=test` | Case IDs and questions only for a labeled split |
-| POST | `/api/datasets` | Register validated benchmark; returns content-based ID |
-| POST | `/api/uploads` | Extract/chunk uploaded files; returns unlabeled benchmark |
-| POST | `/api/experiments` | Queue a built-in RAG experiment on a registered benchmark |
-| POST | `/api/evaluations` | Queue evaluation of existing predictions |
-| POST | `/api/predictions` | Join predictions to a saved benchmark and queue external evaluation |
-| GET | `/api/jobs` | Latest 30 public job statuses |
-| GET | `/api/jobs/{id}` | Progress, terminal status and resulting run ID |
-| GET | `/api/runs?limit=100&offset=0` | Paginated experiment reports |
-| GET | `/api/traces?run={id}&limit=100&offset=0` | Paginated per-question records |
-| GET | `/api/trace/{id}` | Full trace record |
-| GET | `/api/compare?baseline={id}&candidate={id}` | Paired recall comparison |
+| GET | `/api/v1/session` | Local session token, parser/provider capabilities and limits |
+| GET | `/api/v1/datasets` | Registered immutable benchmark metadata |
+| GET | `/api/v1/datasets/{id}` | Full benchmark JSON |
+| GET | `/api/v1/datasets/{id}/questions?split=test` | Case IDs and questions only for a labeled split |
+| POST | `/api/v1/datasets` | Register validated benchmark; returns content-based ID |
+| POST | `/api/v1/uploads` | Extract/chunk uploaded files; returns unlabeled benchmark |
+| POST | `/api/v1/experiments` | Queue a built-in RAG experiment on a registered benchmark |
+| POST | `/api/v1/evaluations` | Queue evaluation of existing predictions |
+| POST | `/api/v1/predictions` | Join predictions to a saved benchmark and queue external evaluation |
+| GET | `/api/v1/jobs` | Latest 30 public job statuses |
+| GET | `/api/v1/jobs/{id}` | Progress, terminal status and resulting run ID |
+| GET | `/api/v1/runs?limit=100&offset=0` | Paginated experiment reports |
+| GET | `/api/v1/traces?run={id}&limit=100&offset=0` | Paginated per-question records |
+| GET | `/api/v1/trace/{id}` | Full trace record |
+| GET | `/api/v1/compare?baseline={id}&candidate={id}` | Paired recall comparison |
 
 Read-page `limit` is capped at 200. Invalid inputs receive 400/404, cross-origin or missing-session-token writes receive 403, and a full local queue receives 429. Submission returns 202 with a job ID. It does not wait for LLM/judge requests to complete.
 
-For direct HTTP clients, first read `/api/session`, then include its `token` as `X-Observatory-Token` for POST requests with `Content-Type: application/json`. Do not include credentials in URLs. The Python client does this automatically. Tokens change when the server restarts; initialize a new client after restart.
+Errors return `{"error": "message"}`; malformed requests also include `details` with one `{field, message}` per problem. Statuses: 400 invalid request, 403 missing token or foreign origin, 404 unknown ID, 413 body too large, 429 queue full. Interactive documentation is served at `/docs`.
+
+For direct HTTP clients, first read `/api/v1/session`, then include its `token` as `X-Observatory-Token` for POST requests with `Content-Type: application/json`. Do not include credentials in URLs. The Python client does this automatically. Tokens change when the server restarts; initialize a new client after restart.
 
 Built-in experiment payload:
 

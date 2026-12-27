@@ -15,19 +15,28 @@ def settings():
         "provider": provider,
         "generator_model": os.environ.get("GENERATOR_MODEL", "llama3.2:3b" if local else "gpt-4o-mini"),
         "judge_model": os.environ.get("JUDGE_MODEL", "llama3.2:3b" if local else "gpt-4o-mini"),
+        "vision_model": os.environ.get("VISION_MODEL", "qwen2.5vl:3b" if local else "gpt-4o-mini"),
         "embedding_model": os.environ.get("EMBEDDING_MODEL", "nomic-embed-text" if local else "text-embedding-3-small"),
     }
 
 
-def ollama_request(path, data=None, timeout=None):
+def _open_ollama(path, data=None, timeout=None):
     base = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
-    request = Request(
-        base + path,
-        data=json.dumps(data).encode() if data is not None else None,
-        headers={"Content-Type": "application/json"},
-    )
-    with urlopen(request, timeout=timeout or float(os.environ.get("MODEL_TIMEOUT_SECONDS", "600"))) as response:
+    body = json.dumps(data).encode() if data is not None else None
+    request = Request(base + path, data=body, headers={"Content-Type": "application/json"})
+    return urlopen(request, timeout=timeout or float(os.environ.get("MODEL_TIMEOUT_SECONDS", "600")))
+
+
+def ollama_request(path, data=None, timeout=None):
+    with _open_ollama(path, data, timeout) as response:
         return json.load(response)
+
+
+def ollama_stream(path, data):
+    """Yield each JSON line of a streamed reply."""
+    with _open_ollama(path, data) as response:
+        for line in response:
+            yield json.loads(line)
 
 
 def capabilities():
@@ -38,6 +47,7 @@ def capabilities():
             **config,
             "generation_ready": ready and importlib.util.find_spec("openai") is not None,
             "judge_ready": ready,
+            "vision_ready": ready,
             "provider_status": "API key configured" if ready else "Set OPENAI_API_KEY",
         }
     try:
@@ -52,6 +62,7 @@ def capabilities():
         return {
             **config,
             "generation_ready": present(config["generator_model"]),
+            "vision_ready": present(config["vision_model"]),
             "judge_ready": present(config["judge_model"]) and present(config["embedding_model"]),
             "provider_status": "Pull missing models: " + ", ".join(missing)
             if missing
@@ -63,6 +74,7 @@ def capabilities():
             **config,
             "generation_ready": False,
             "judge_ready": False,
+            "vision_ready": False,
             "provider_status": "Ollama unavailable; start it and pull the configured models",
         }
 

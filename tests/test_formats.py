@@ -30,17 +30,15 @@ class FormatTests(unittest.TestCase):
         for name, content in (("a.exe", b"x"), ("a.txt", b"")):
             with self.assertRaises(ValueError): extract(name, content)
 
-    @unittest.skipUnless(importlib.util.find_spec("pypdf"), "optional PDF parser missing")
+    @unittest.skipUnless(importlib.util.find_spec("pymupdf"), "optional PDF parser missing")
     def test_real_pdf_text_and_explicit_ocr_requirement(self):
-        from pypdf import PdfWriter
+        import pymupdf
         self.assertIn("24 days", extract("a.pdf", text_pdf())[0]["text"])
         self.assertEqual(extract("a.pdf", text_pdf())[0]["page"], 1)
-        writer = PdfWriter()
-        writer.add_blank_page(100,100)
-        data = io.BytesIO()
-        writer.write(data)
+        blank = pymupdf.open()
+        blank.new_page()
         with self.assertRaisesRegex(ValueError, "OCR"):
-            extract("scan.pdf", data.getvalue())
+            extract("scan.pdf", blank.tobytes())
 
     @unittest.skipUnless(importlib.util.find_spec("docx"), "optional DOCX parser missing")
     def test_real_docx_paragraphs_and_tables(self):

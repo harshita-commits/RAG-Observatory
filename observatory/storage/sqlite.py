@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..application_traces import validate_application_trace
+from ..errors import NotFoundError, QueueFullError
 from ..evaluation.benchmark import fingerprint, validate
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -65,7 +66,7 @@ class Store:
         with self.connect() as db:
             row = db.execute("SELECT payload FROM runs WHERE id=?", (run_id,)).fetchone()
             if not row:
-                raise KeyError("Run not found")
+                raise NotFoundError("Run not found")
             return json.loads(row[0])
 
     def traces(self, run_id, limit=None, offset=0):
@@ -137,7 +138,7 @@ class Store:
         with self.connect() as db:
             row = db.execute("SELECT payload FROM benchmarks WHERE id=?", (identifier,)).fetchone()
             if not row:
-                raise KeyError("Benchmark not found")
+                raise NotFoundError("Benchmark not found")
             return json.loads(row[0])
 
     def enqueue(self, payload, max_pending=8):
@@ -155,9 +156,10 @@ class Store:
             db.execute("BEGIN IMMEDIATE")
             count = db.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('QUEUED','RUNNING')").fetchone()[0]
             if count >= max_pending:
-                raise OverflowError("Job queue is full. Wait for an experiment to finish.")
+                raise QueueFullError("Job queue is full. Wait for an experiment to finish.")
             db.execute(
-                "INSERT INTO jobs VALUES (?, ?, ?, ?)", (job["id"], job["status"], job["created_at"], json.dumps(job))
+                "INSERT INTO jobs VALUES (?, ?, ?, ?)",
+                (job["id"], job["status"], job["created_at"], json.dumps(job, allow_nan=False)),
             )
         return self.public_job(job)
 
@@ -176,7 +178,7 @@ class Store:
         with self.connect() as db:
             row = db.execute("SELECT payload FROM jobs WHERE id=?", (identifier,)).fetchone()
             if not row:
-                raise KeyError("Job not found")
+                raise NotFoundError("Job not found")
             job = {**json.loads(row[0]), **updates}
             db.execute("UPDATE jobs SET status=?, payload=? WHERE id=?", (job["status"], json.dumps(job), identifier))
         return self.public_job(job)
@@ -196,7 +198,7 @@ class Store:
         with self.connect() as db:
             row = db.execute("SELECT payload FROM jobs WHERE id=?", (identifier,)).fetchone()
         if not row:
-            raise KeyError("Job not found")
+            raise NotFoundError("Job not found")
         return self.public_job(json.loads(row[0]))
 
     def recover_jobs(self):

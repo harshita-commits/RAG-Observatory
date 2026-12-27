@@ -64,20 +64,21 @@ def _parse_jsonl(content):
 
 
 def _parse_pdf(content):
-    from pypdf import PdfReader
+    import pymupdf
 
-    reader = PdfReader(io.BytesIO(content))
-    if reader.is_encrypted:
-        raise ValueError("Encrypted PDFs must be decrypted before import")
-    empty = []
-    for number, page in enumerate(reader.pages, 1):
-        text = page.extract_text() or ""
-        if not text.strip():
-            empty.append(number)
-        yield text, {"page": number}
+    with pymupdf.open(stream=content, filetype="pdf") as pdf:
+        if pdf.needs_pass:
+            raise ValueError("Encrypted PDFs must be decrypted before import")
+        pages = [page.get_text() for page in pdf]
     # No silent partial ingestion of scanned/mixed evidence.
+    empty = [number for number, text in enumerate(pages, 1) if not text.strip()]
     if empty:
-        raise ValueError(f"PDF has pages without extractable text: {empty[:10]}. Apply OCR first; no OCR is bundled.")
+        raise ValueError(
+            f"PDF has pages without extractable text: {empty[:10]}. "
+            "Benchmark imports do not run OCR; upload scans to a document chat collection instead."
+        )
+    for number, text in enumerate(pages, 1):
+        yield text, {"page": number}
 
 
 def _parse_docx(content):
@@ -161,7 +162,7 @@ def extract(name, content):
         ]
     except ImportError as exc:
         raise ValueError(
-            "This format needs optional parsers. Install: python -m pip install -r requirements-documents.txt"
+            "This format needs optional parsers. Install: python -m pip install -r requirements.txt"
         ) from exc
     if not sections:
         raise ValueError(f"No extractable text in {name}. Images, scanned content and empty files need preprocessing.")

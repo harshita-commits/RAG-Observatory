@@ -2,45 +2,25 @@ import base64
 import copy
 import io
 import json
-import tempfile
 import threading
 import unittest
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from observatory.evaluation.benchmark import load
-from observatory.client import ObservatoryClient
 from observatory.evaluation.external import evaluate_external
-from observatory.worker.jobs import Jobs
-from observatory.api.server import create_server
-from observatory.storage.sqlite import Store
 from observatory.tracing import ApplicationTracer
+from tests.support import ServerCase
 
 EXAMPLE = Path(__file__).resolve().parents[1]/"examples"/"benchmark.json"
 
 
-class ServiceTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.store = Store(Path(self.tmp.name)/"db.sqlite")
-        self.server = create_server(self.store, port=0, start_worker=False)
-        self.thread = threading.Thread(target=lambda: self.server.serve_forever(poll_interval=.05), daemon=True)
-        self.thread.start()
-        self.base = f"http://127.0.0.1:{self.server.server_port}"
-        self.client = ObservatoryClient(self.base)
-
-    def tearDown(self):
-        self.server.shutdown()
-        self.server.jobs.close()
-        self.server.server_close()
-        self.thread.join(timeout=2)
-        self.tmp.cleanup()
-
+class ServiceTests(ServerCase):
     def test_dashboard_job_flow_and_durable_progress(self):
         dataset = self.client.register_benchmark(load(EXAMPLE))
         job = self.client.run_experiment(dataset, top_k=1)
         self.assertEqual(job["status"], "QUEUED")
-        self.assertTrue(self.server.jobs.process_one())
+        self.assertTrue(self.jobs.process_one())
         done = self.client.job(job["id"])
         self.assertEqual(done["status"], "COMPLETE")
         self.assertEqual(done["progress"], 2)
@@ -49,14 +29,14 @@ class ServiceTests(unittest.TestCase):
         self.assertNotIn("request", done)
 
     def test_background_worker_completes_without_blocking_api(self):
-        self.server.jobs.start()
+        self.jobs.start()
         dataset = self.client.register_benchmark(load(EXAMPLE))
         job = self.client.run_experiment(dataset, top_k=1)
         done = self.client.wait(job["id"], timeout=10, interval=.05)
         self.assertEqual(done["status"], "COMPLETE")
 
     def test_upload_retains_location_and_requires_labels(self):
-        result = self.client._request("POST", "/api/uploads", {"name": "CSV import", "files": [{"name": "policy.csv", "content_base64": base64.b64encode(b"policy,days\nannual leave,24\n").decode()}]})
+        result = self.client._request("POST", "/api/v1/uploads", {"name": "CSV import", "files": [{"name": "policy.csv", "content_base64": base64.b64encode(b"policy,days\nannual leave,24\n").decode()}]})
         benchmark = result["benchmark"]
         self.assertEqual(benchmark["documents"][0]["location"]["row"], 2)
         self.assertIn("days: 24", benchmark["documents"][0]["text"])
@@ -75,7 +55,7 @@ class ServiceTests(unittest.TestCase):
                 return {"response": "Five days. [leave-policy-1]", "contexts": [{"id": "leave-policy-1", "text": "Carryover is limited to five days."}]}
             return {"response": "I do not know based on the available evidence.", "contexts": []}
         job = self.client.evaluate_pipeline("existing-rag-v1", load(EXAMPLE), pipeline, split="test")
-        self.server.jobs.process_one()
+        self.jobs.process_one()
         done = self.client.wait(job["id"])
         run = self.store.run(done["run_id"])
         self.assertEqual(run["config"]["mode"], "external")
@@ -96,7 +76,7 @@ class ServiceTests(unittest.TestCase):
         for headers in ({"Content-Type": "application/json"},
                         {"Content-Type": "application/json", "Origin": "https://evil.example", "X-Observatory-Token": self.client.token}):
             with self.assertRaises(HTTPError) as error:
-                urlopen(Request(self.base+"/api/datasets", b"{}", headers), timeout=5)
+                urlopen(Request(self.base+"/api/v1/datasets", b"{}", headers), timeout=5)
             self.assertEqual(error.exception.code, 403)
             error.exception.close()
 
@@ -115,7 +95,7 @@ class ServiceTests(unittest.TestCase):
             job = self.client.evaluate_predictions("my-rag-corpus-v1", dataset_id, predictions,
                                                     pipeline_config={"version": "baseline"})
             self.assertEqual(job["status"], "QUEUED")
-            self.server.jobs.process_one()
+            self.jobs.process_one()
         done = self.client.wait(job["id"])
         self.assertEqual(done["status"], "COMPLETE")
         run = self.store.run(done["run_id"])
@@ -128,9 +108,9 @@ class ServiceTests(unittest.TestCase):
         self.assertIsNone(traces[questions[1]["id"]]["source_latency_ms"])
         candidate = self.client.evaluate_predictions("my-rag-corpus-v1", dataset_id, predictions,
                                                       pipeline_config={"version": "candidate"})
-        self.server.jobs.process_one()
+        self.jobs.process_one()
         candidate_run = self.client.wait(candidate["id"])["run_id"]
-        comparison = self.client._request("GET", f"/api/compare?baseline={run['id']}&candidate={candidate_run}")
+        comparison = self.client._request("GET", f"/api/v1/compare?baseline={run['id']}&candidate={candidate_run}")
         self.assertEqual(comparison["paired_delta"]["mean"], 0)
 
     def test_prediction_api_rejects_incomplete_or_invalid_predictions(self):
@@ -160,7 +140,7 @@ class ServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "project is required"):
             self.client.evaluate_predictions("", dataset_id, valid)
         with self.assertRaisesRegex(ValueError, "pipeline_config"):
-            self.client._request("POST", "/api/predictions", {
+            self.client._request("POST", "/api/v1/predictions", {
                 "project": "my-rag", "dataset_id": dataset_id, "predictions": valid, "pipeline_config": []})
         with self.assertRaises(ValueError):
             self.client.questions("missing-dataset")
@@ -174,17 +154,54 @@ class ServiceTests(unittest.TestCase):
 
     def test_prediction_api_requires_session_token(self):
         with self.assertRaises(HTTPError) as error:
-            urlopen(Request(self.base+"/api/predictions", b"{}", {"Content-Type": "application/json"}), timeout=5)
+            urlopen(Request(self.base+"/api/v1/predictions", b"{}", {"Content-Type": "application/json"}), timeout=5)
         self.assertEqual(error.exception.code, 403)
         error.exception.close()
+
+    def test_only_versioned_api_is_documented_and_served(self):
+        paths = self.client._request("GET", "/openapi.json")["paths"]
+        self.assertIn("/api/v1/experiments", paths)
+        self.assertTrue(all(path.startswith("/api/v1/") for path in paths))
+        self.assertEqual(self.request_error("/api/datasets", b"{}")[0], 405)
+        self.assertEqual(self.request_error("/api/datasets")[0], 404)
+
+    def test_malformed_requests_name_each_field(self):
+        status, body = self.request_error("/api/v1/experiments", b'{"top_k": "3", "strategy": "x"}')
+        self.assertEqual(status, 400)
+        self.assertEqual({d["field"] for d in body["details"]}, {"dataset_id", "top_k", "strategy"})
+        self.assertIn("dataset_id is required", body["error"])
+
+    def test_registration_preserves_content_hash_and_metadata(self):
+        from observatory.evaluation.benchmark import fingerprint
+        benchmark = load(EXAMPLE)
+        benchmark["owner"] = {"team": "hr"}
+        benchmark["documents"][0]["page"] = 4
+        self.assertEqual(self.client.register_benchmark(benchmark), fingerprint(benchmark))
+
+    def test_requests_are_refused_by_host_size_and_unstorable_numbers(self):
+        self.assertEqual(self.request_error("/api/v1/runs", Host="evil.example")[0], 403)
+        self.assertEqual(self.request_error("/api/v1/application-traces", b" " * (256 * 1024 + 1))[0], 413)
+        record = {"case_id": "a", "question": "q", "response": "r", "reference": "r", "slice": "direct",
+                  "relevant_ids": ["d"], "contexts": [{"id": "d", "text": "t", "score": float("nan")}]}
+        body = json.dumps({"project": "p", "records": [record]}).encode()
+        self.assertEqual(self.request_error("/api/v1/evaluations", body)[0], 400)
+        self.assertEqual(self.store.jobs(), [])
+
+    def test_corrupt_upload_and_internal_errors_hide_details(self):
+        from unittest.mock import patch
+        corrupt = {"files": [{"name": "a.docx", "content_base64": base64.b64encode(b"private").decode()}]}
+        self.assertEqual(self.request_error("/api/v1/uploads", json.dumps(corrupt).encode()),
+                         (400, {"error": "BadZipFile: file could not be processed"}))
+        with patch.object(self.store, "runs", side_effect=RuntimeError("private")):
+            self.assertEqual(self.request_error("/api/v1/runs"), (500, {"error": "Internal server error"}))
 
     def test_invalid_config_and_pagination(self):
         identifier = self.client.register_benchmark(load(EXAMPLE))
         with self.assertRaisesRegex(ValueError, "top_k"):
             self.client.run_experiment(identifier, top_k=999)
         with self.assertRaises(ValueError):
-            self.client._request("GET", "/api/runs?limit=10000")
-        self.assertEqual(self.client._request("GET", "/api/runs?limit=1&offset=0"), [])
+            self.client._request("GET", "/api/v1/runs?limit=10000")
+        self.assertEqual(self.client._request("GET", "/api/v1/runs?limit=1&offset=0"), [])
 
     def test_comparison_requires_an_answerable_case(self):
         from observatory.evaluation.experiment import compare
@@ -226,8 +243,8 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(saved["spans"][0]["attributes"]["retriever"], "bm25")
             self.assertEqual(saved["spans"][0]["metrics"]["query_characters"], 42)
             self.assertNotIn("private", json.dumps(saved))
-            self.assertEqual(self.client._request("GET", "/api/application-traces")[0]["id"], trace.id)
-            self.assertEqual(self.client._request("GET", "/api/application-traces/" + trace.id), saved)
+            self.assertEqual(self.client._request("GET", "/api/v1/application-traces")[0]["id"], trace.id)
+            self.assertEqual(self.client._request("GET", "/api/v1/application-traces/" + trace.id), saved)
         finally:
             tracer.close()
 
@@ -298,13 +315,13 @@ class ServiceTests(unittest.TestCase):
 
     def test_application_trace_collector_rejects_bad_requests(self):
         with self.assertRaises(HTTPError) as error:
-            urlopen(Request(self.base + "/api/application-traces", b"{}", {"Content-Type": "application/json"}), timeout=5)
+            urlopen(Request(self.base + "/api/v1/application-traces", b"{}", {"Content-Type": "application/json"}), timeout=5)
         self.assertEqual(error.exception.code, 403)
         error.exception.close()
         with self.assertRaises(ValueError):
-            self.client._request("POST", "/api/application-traces", {"question": "not a trace"})
+            self.client._request("POST", "/api/v1/application-traces", {"question": "not a trace"})
         with self.assertRaises(ValueError):
-            self.client._request("GET", "/api/application-traces/" + "a" * 32)
+            self.client._request("GET", "/api/v1/application-traces/" + "a" * 32)
         self.assertEqual(self.store.application_traces(), [])
 
     def test_application_trace_delivery_failure_does_not_break_application(self):
@@ -357,7 +374,7 @@ class ServiceTests(unittest.TestCase):
         from unittest.mock import patch
         tracer = ApplicationTracer("example", self.base)
         try:
-            with patch("observatory.api.server.capabilities", side_effect=AssertionError("unexpected provider probe")):
+            with patch("observatory.api.routes.capabilities", side_effect=AssertionError("unexpected provider probe")):
                 with tracer.trace("answer"):
                     pass
                 self.assertTrue(tracer.flush())

@@ -99,17 +99,17 @@ class ApplicationTracer:
         if not self._token:
             self._refresh_token()
         try:
-            self._request("POST", "/api/application-traces", payload)
+            self._request("POST", "/api/v1/application-traces", payload)
         except HTTPError as exc:
             if exc.code != 403:
                 raise
             exc.close()
             self._token = None
             self._refresh_token()
-            self._request("POST", "/api/application-traces", payload)
+            self._request("POST", "/api/v1/application-traces", payload)
 
     def _refresh_token(self):
-        session = self._request("GET", "/api/session?token_only=1")
+        session = self._request("GET", "/api/v1/session?token_only=1")
         if not isinstance(session, dict) or not isinstance(session.get("token"), str) or not session["token"]:
             raise ValueError("Invalid session response")
         self._token = session["token"]

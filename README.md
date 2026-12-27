@@ -6,26 +6,27 @@ The project measures which configuration works on a labeled question set and hel
 
 ## Run the complete stack with Docker (local Llama)
 
-Requirements: Docker Desktop running Linux containers, Docker Compose, internet for the first image/model downloads, and enough disk/RAM for the model. `compose.yaml` enables NVIDIA GPU passthrough (`driver: nvidia`) for the `ollama` service (`OLLAMA_MAX_LOADED_MODELS=1` and `LLAMA_ARG_FIT_TARGET=1150` tuned for 4 GB VRAM GPUs); remove the `deploy.resources.reservations.devices` block in `compose.yaml` on CPU-only machines.
+Requirements: Docker Desktop running Linux containers, Docker Compose, internet for the first image/model downloads, and enough disk/RAM for the model. `docker/compose.yaml` enables NVIDIA GPU passthrough (`driver: nvidia`) for the `ollama` service (`OLLAMA_MAX_LOADED_MODELS=1` and `LLAMA_ARG_FIT_TARGET=1150` tuned for 4 GB VRAM GPUs); remove the `deploy.resources.reservations.devices` block in `docker/compose.yaml` on CPU-only machines.
 
 Run these commands **from the `rag-observatory` directory**. Stop native dashboard/MLflow/Ollama processes occupying ports 8000/5000/11434 first.
 
 ```powershell
-.\docker.ps1 up -d --build
-.\docker.ps1 exec ollama ollama pull llama3.2:3b
-.\docker.ps1 exec ollama ollama pull nomic-embed-text
-.\docker.ps1 ps
+.\docker\docker.ps1 up -d --build
+.\docker\docker.ps1 exec ollama ollama pull llama3.2:3b
+.\docker\docker.ps1 exec ollama ollama pull nomic-embed-text
+.\docker\docker.ps1 exec ollama ollama pull qwen2.5vl:3b   # optional: image descriptions
+.\docker\docker.ps1 ps
 ```
 
 Optional one-question integration check after startup (uses only synthetic leave-policy evidence):
 
 ```powershell
-.\docker.ps1 exec -T dashboard python -u examples/smoke_local.py
+.\docker\docker.ps1 exec -T dashboard python -u examples/smoke_local.py
 ```
 
 This submits a real dashboard job with Llama, three RAGAS metrics and MLflow enabled. It creates a small benchmark/run in the Docker database; it is not a measure of model quality. The local judge requests JSON output explicitly because RAGAS validates structured responses. `OLLAMA_NUM_THREADS` defaults to four in the app to limit CPU contention; generation/judge requests have a configurable 600-second timeout. A failed or invalid judge response remains a visible failure, never a fabricated score.
 
-On Linux/macOS use `docker compose` in place of `.\docker.ps1`. The PowerShell wrapper also handles Docker Desktop installations where the bundled Compose executable exists but `docker compose` is missing from PATH.
+On Linux/macOS use `docker compose -f docker/compose.yaml` in place of `.\docker\docker.ps1`. The PowerShell wrapper also handles Docker Desktop installations where the bundled Compose executable exists but `docker compose` is missing from PATH.
 
 Open [Dashboard](http://127.0.0.1:8000) and [MLflow](http://127.0.0.1:5000). After model downloads finish, refresh the dashboard. Choose **Example leave policy**, **BM25**, **top-k 1**, **dev**, **Live LLM (ollama / llama3.2:3b)**, then enable RAGAS and MLflow and run the experiment. CPU RAGAS makes several judge requests per question and can take minutes. Start with one or two labeled questions before a larger batch.
 
@@ -39,23 +40,41 @@ flowchart LR
     API --> MLflow[MLflow on localhost:5000]
 ```
 
-The application image is **`rag-observatory:local`**, built from this folder's Dockerfile. Compose runs three services: dashboard, MLflow and Ollama. The app and MLflow run as a non-root user. All three ports are published only on `127.0.0.1`: a host notebook can use Ollama at `http://127.0.0.1:11434`, while containers use `http://ollama:11434` on the Compose network. This remains a single-user development workbench with one worker and SQLite; containers do not make it a distributed service or add authentication.
+The application image is **`rag-observatory:local`**, built from `docker/Dockerfile`. Compose runs four services: dashboard, MLflow, Ollama and PostgreSQL (document chat, port 5433). The app and MLflow run as a non-root user. All ports are published only on `127.0.0.1`: a host notebook can use Ollama at `http://127.0.0.1:11434`, while containers use `http://ollama:11434` on the Compose network. This remains a single-user development workbench with one worker; containers do not make it a distributed service or add authentication.
 
-Three named volumes persist Observatory runs/uploads, MLflow metadata/artifacts and Ollama model weights. They are separate from the existing native `artifacts/` folder, which remains untouched. Upload documents again in the Docker dashboard if needed. The build context excludes native artifacts, credentials and the virtual environment; private uploaded documents are not baked into the image.
+Four named volumes persist Observatory runs/uploads, MLflow metadata/artifacts, document chunks and Ollama model weights. They are separate from the existing native `artifacts/` folder, which remains untouched. Upload documents again in the Docker dashboard if needed. The build context excludes native artifacts, credentials and the virtual environment; private uploaded documents are not baked into the image.
 
 Useful commands:
 
 ```powershell
-.\docker.ps1 logs --tail 80 dashboard mlflow ollama
-.\docker.ps1 stop          # pause; keeps containers and volumes
-.\docker.ps1 start         # resume existing containers
-.\docker.ps1 down          # remove containers/network; keep volumes
-.\docker.ps1 up -d         # recreate using persisted data/models
+.\docker\docker.ps1 logs --tail 80 dashboard mlflow ollama
+.\docker\docker.ps1 stop          # pause; keeps containers and volumes
+.\docker\docker.ps1 start         # resume existing containers
+.\docker\docker.ps1 down          # remove containers/network; keep volumes
+.\docker\docker.ps1 up -d         # recreate using persisted data/models
 ```
 
 Do not add `down -v` unless you intend to delete the persisted data and model weights. Back up both metadata and artifacts before migration. To change model size, set `GENERATOR_MODEL` and/or `JUDGE_MODEL` in your shell (or a Compose `.env`), pull those model tags, and recreate the dashboard with `up -d`. Model downloads are separate from the application image. Llama is an **open-weight model under Meta's license**; review the [model information](https://ollama.com/library/llama3.2) for intended use. Ollama's [official Docker guide](https://docs.ollama.com/docker) covers GPU configuration.
 
-Using the same small model for answers and judging is a convenient demonstration with correlated failure risks. For credible research, compare to human labels and a stronger, separately chosen judge; evaluate agreement and failure slices before treating scores as reliable. Local inference avoids hosted API charges but still consumes compute. Token usage comes from Ollama's actual prompt/output counters; cost remains **unpriced** unless you explicitly configure rates, and does not measure electricity or hardware cost. Retrieval remains lexical; the local embedding model is used for RAGAS response relevancy, not vector retrieval.
+Using the same small model for answers and judging is a convenient demonstration with correlated failure risks. For credible research, compare to human labels and a stronger, separately chosen judge; evaluate agreement and failure slices before treating scores as reliable. Local inference avoids hosted API charges but still consumes compute. Token usage comes from Ollama's actual prompt/output counters; cost remains **unpriced** unless you explicitly configure rates, and does not measure electricity or hardware cost. Built-in experiments use lexical retrieval; document chat uses the embedding model for vector search.
+
+## Chat with your documents
+
+Create a collection, upload files and ask questions through the API (`/docs`), the Python client or [rag.ipynb](rag.ipynb):
+
+```python
+from observatory.client import ObservatoryClient
+
+client = ObservatoryClient()
+collection = client.create_collection("Policies")
+document = client.upload_document(collection, "leave-policy.pdf")
+client.wait(document["job_id"], timeout=3600)
+print(client.ask(collection, "How many leave days do I get?")["answer"])
+```
+
+PDF text, tables and scanned pages (OCR), spreadsheets and the other formats below are supported, up to 30 MiB per file. `vision=True` also describes diagrams and reads tables from images; this can take a minute or more per page. Answers stream with numbered sources, and each one is recorded under **Application traces**.
+
+Collections live in PostgreSQL with pgvector. Outside Docker, set `DATABASE_URL`; without a database, everything except document chat still works. PDF reading uses PyMuPDF, which is licensed under the AGPL or a commercial licence.
 
 ## Verified local setup
 
@@ -67,15 +86,15 @@ Verified on **20 October 2026** in the project's isolated `.venv`; the system Py
 | RAGAS | 0.2.15 | Real faithfulness, response relevancy and context recall metric constructors initialize |
 | MLflow | 3.17.1 | Dashboard experiment saved metrics, artifacts and nested traces to the real local server |
 | LangChain | 0.3.30 | Compatible 0.3-series dependency stack |
-| Document parsers | See version snapshot | PDF, DOCX, PPTX and XLSX extraction tests pass |
+| Document parsers | See `requirements.txt` | PDF, DOCX, PPTX and XLSX extraction tests pass |
 
-The expanded Docker suite has **41 tests: 40 pass and the Windows-only console test skips on Linux**. `pip check` reports no broken requirements. Local Llama generation and RAGAS are supported through Ollama without cloud credentials. The Docker section above describes that setup; hosted provider requests remain untested.
+`pip check` reports no broken requirements. Local Llama generation and RAGAS are supported through Ollama without cloud credentials. The Docker section above describes that setup; hosted provider requests remain untested.
 
-The exact resolved packages are recorded in [requirements-windows-py313.lock.txt](requirements-windows-py313.lock.txt). It is a Windows/Python 3.13 version snapshot without wheel hashes, not a cross-platform lockfile. Use [requirements-live.txt](requirements-live.txt) and [requirements-documents.txt](requirements-documents.txt) for the maintained compatibility ranges.
+Supported version ranges are in [requirements.txt](requirements.txt), grouped by purpose.
 
 ## Start MLflow and the dashboard
 
-Python 3.11+ is required. The standard-library core runs without downloads or API keys.
+Python 3.11+ is required. Offline experiments and the SDK need only the standard library; the dashboard and API also need the server packages in `requirements.txt`.
 
 The integrations are already installed in this workspace. Start the services in **two separate PowerShell terminals**. If a service is already listening on its port, use the existing service or stop it before starting another instance.
 
@@ -95,7 +114,7 @@ cd rag-observatory
 
 Open [RAG Observatory](http://127.0.0.1:8000), then choose **Run experiments**. The built-in SaaS and leave-policy benchmarks are registered automatically. You do not need to run a CLI experiment first.
 
-The launcher uses `.venv\Scripts\python.exe`, so it sees the project's installed RAGAS, MLflow and document parsers. It accepts `-Port 8001` for a different port. For a core-only setup without a virtual environment, `python -m observatory serve --port 8000` still works.
+The launcher uses `.venv\Scripts\python.exe`, so it sees the project's installed RAGAS, MLflow and document parsers. It accepts `-Port 8001` for a different port. For a minimal setup, run `python -m pip install -e ".[server]"` and then `python -m observatory serve --port 8000`. Interactive API documentation is at `/docs` (its page assets load from a public CDN); the schema is at `/openapi.json`.
 
 | Service | Default address | Purpose |
 | --- | --- | --- |
@@ -191,10 +210,10 @@ Gold answers and relevance labels go to the evaluator, never to the built-in ret
 
 ## Document formats
 
-Install the optional parsers for PDF and Office files in the environment that runs the server:
+PDF and Office files need the optional parsers. Install the project requirements in the environment that runs the server:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements-documents.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
 | Type | Extraction | Limits |
@@ -203,12 +222,12 @@ Install the optional parsers for PDF and Office files in the environment that ru
 | CSV / TSV | Header/value rows, row numbers | Flat text representation, not a spreadsheet reasoning engine |
 | JSON / JSONL | JSON content, item positions | Structural semantics are serialized into text |
 | HTML | Visible text, excluding script/style content | No JavaScript rendering or URL fetching |
-| PDF | Embedded text by page, using pypdf | No OCR; a page with no text explicitly rejects the import |
+| PDF | Embedded text by page | No OCR; a page with no text explicitly rejects the import; upload scans to document chat instead |
 | DOCX | Body paragraphs and tables in document order | Headers, footnotes, images and complex layouts are not fully represented |
 | PPTX | Shape text and tables with slide numbers | No image/OCR content or slide-layout understanding |
 | XLSX | First-row headers and cached cell values, sheet/row locations | No formula recalculation; caches may be absent; no chart/image extraction |
 
-Legacy `.doc`, `.ppt`, `.xls`, encrypted PDFs and image files need preprocessing. A format extension being supported does not imply perfect layout extraction. Inspect the evidence preview before labeling. For PDF extraction/OCR limits, see [pypdf's documentation](https://pypdf.readthedocs.io/en/stable/user/extract-text.html).
+Legacy `.doc`, `.ppt`, `.xls`, encrypted PDFs and image files need preprocessing. A format extension being supported does not imply perfect layout extraction. Inspect the evidence preview before labeling.
 
 The dashboard accepts multiple files. Each file is limited to 10 MiB, the batch to 20 MiB and 100 files. Office archives also have a 64 MiB uncompressed-size limit. Unsupported or empty files return explicit errors rather than silently disappearing. Parsing is local; parsers do not execute macros or fetch external sources.
 
@@ -261,9 +280,9 @@ benchmark/split and generate a copyable Python HTTP example. Replace its
 installation is needed in your application's environment.
 
 Your project fetches question IDs/text from
-`GET /api/datasets/{id}/questions?split=test`, then sends just
+`GET /api/v1/datasets/{id}/questions?split=test`, then sends just
 `{case_id, response, contexts, latency_ms?}` predictions to
-`POST /api/predictions`. Observatory attaches the saved evaluation labels and
+`POST /api/v1/predictions`. Observatory attaches the saved evaluation labels and
 evaluates your real outputs, without running its built-in RAG pipeline.
 Submit every question in the selected split; incomplete batches fail explicitly.
 See the [step-by-step API connection guide](docs/INTEGRATION.md#recommended-your-project-calls-observatory)
@@ -349,7 +368,7 @@ $env:MLFLOW_TRACKING_URI = 'http://127.0.0.1:5000'
 .\start-dashboard.ps1
 ```
 
-The native environment needs the updated `requirements-live.txt`, including `langchain-ollama`. Ollama must be reachable from the server. The Compose Ollama service has no published host port; use the full Docker stack, or a separate native Ollama installation for native mode.
+The native environment needs the updated `requirements.txt`, including `langchain-ollama`. Ollama must be reachable from the server. The Compose Ollama service has no published host port; use the full Docker stack, or a separate native Ollama installation for native mode.
 
 Refresh the dashboard and choose **Live LLM (ollama / llama3.2:3b)**. Enable **RAGAS judge** and optionally **MLflow tracking**. Generation is enabled when its configured model is present; judging additionally requires the judge and embedding models. Failed requests are reported rather than replaced with offline answers. For saved predictions from any existing application, enable RAGAS on **Integrations**; generation stays in your own application.
 
@@ -369,20 +388,11 @@ The current installation was verified on Windows/Python 3.13.3. To create a fres
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements-live.txt -r requirements-documents.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m pip check
 ```
-
-To reproduce the recorded Windows/Python 3.13 package versions instead, use `requirements-windows-py313.lock.txt` as the requirements file. That historical snapshot predates the Ollama adapter; install the updated `requirements-live.txt` afterward to add it. Other platforms may need different dependency resolution.
 
 `start-mlflow.ps1` uses the same project environment, stores tracking metadata in `artifacts/mlflow.db`, and serves artifacts from `artifacts/mlartifacts`. Open [MLflow](http://127.0.0.1:5000). Keep that terminal running while using MLflow-enabled experiments.
-
-Validate the installed adapter imports without making paid provider calls:
-
-```powershell
-.\.venv\Scripts\python.exe scripts/verify_integrations.py
-.\.venv\Scripts\python.exe -m pip check
-```
 
 The RAGAS adapter remains pinned to its v0.2.15 API; LangChain packages are constrained to the compatible 0.3 series. RAGAS needs a working judge and embedding provider: either downloaded local models in Ollama or hosted-provider credentials. Installing the library alone does not provide a model service.
 
@@ -411,14 +421,6 @@ Local reports retain evidence, questions and responses. Telemetry email/key reda
 
 See [scaling measurements and design limits](docs/SCALABILITY.md) and [the interview/résumé guide](docs/INTERVIEW_GUIDE.md). The current system is a single-host research workbench, not a distributed production monitoring platform.
 
-Reproduce the synthetic retrieval measurement:
-
-```powershell
-.\.venv\Scripts\python.exe -m benchmarks.scale --sizes 100 1000 5000 --queries 100
-```
-
-This writes `artifacts/scale-benchmark.json`. It measures in-memory retrieval only, not ingestion, HTTP, hosted LLMs, RAGAS, database throughput or concurrent users.
-
 ## Tests
 
 ```powershell
@@ -427,9 +429,9 @@ This writes `artifacts/scale-benchmark.json`. It measures in-memory retrieval on
 .\.venv\Scripts\python.exe -m pytest tests -q
 ```
 
-Lint and format with `python -m pip install -r requirements-dev.txt`, then `python -m ruff check .` and `python -m ruff format .`.
+Lint and format with `python -m pip install -r requirements.txt`, then `python -m ruff check .` and `python -m ruff format .`.
 
-The test suite covers numerical formulas, optimized/full-scan score parity, paired comparisons, provenance, custom labels, actual optional document parsers, HTTP security/validation, asynchronous jobs/recovery/backpressure, application tracing, SDK integration, external evaluation, provider readiness, native Ollama token usage and Windows UTF-8 console output. The Windows-only console test skips on Linux; parser tests skip if their optional libraries are absent. Unit-level provider/MLflow contracts use fakes. Real local provider verification uses `examples/smoke_local.py`; hosted generation and RAGAS scoring have not been tested with paid provider calls.
+The test suite covers numerical formulas, optimized/full-scan score parity, paired comparisons, provenance, custom labels, actual optional document parsers, HTTP security/validation, asynchronous jobs/recovery/backpressure, application tracing, SDK integration, external evaluation, provider readiness, native Ollama token usage and Windows UTF-8 console output. The Windows-only console test skips on Linux; parser tests skip if their optional libraries are absent, and document chat tests skip if PostgreSQL is not running. Unit-level provider/MLflow contracts use fakes. Real local provider verification uses `examples/smoke_local.py`; hosted generation and RAGAS scoring have not been tested with paid provider calls.
 
 ## Troubleshooting
 
@@ -441,7 +443,7 @@ The test suite covers numerical formulas, optimized/full-scan score parity, pair
 | Port already in use | Use the existing service or stop your earlier instance; the scripts also accept `-Port` |
 | Upload succeeded but experiment has no labeled cases | Open the benchmark, add questions/references/relevant IDs, save the new version, and select that version when launching |
 | No RAGAS scores in an offline result | Expected: offline proxies and RAGAS scores are separate; enable the judge for a supported live/external evaluation |
-| PDF needs OCR or an Office parser is missing | Inspect the extraction error; preprocess scanned files or install `requirements-documents.txt` into the server's `.venv` |
+| PDF needs OCR or an Office parser is missing | Inspect the extraction error; preprocess scanned files or install `requirements.txt` into the server's `.venv` |
 
 ## Code map
 
@@ -450,22 +452,20 @@ observatory/
   client.py             Framework-independent Python integration client
   tracing.py            Application tracing SDK
   application_traces.py Trace contract shared by the SDK and API
-  api/                  Loopback HTTP API and dashboard delivery
-  services/             Dataset imports and evaluation request validation
+  api/                  FastAPI app: routes, schemas, local request checks, dashboard files
+  services/             Document ingestion, chat, dataset imports, evaluation requests
   worker/               Bounded durable queue and one background worker
   evaluation/           Benchmarks, experiments, external evaluation, metrics
     runs.py             Scoring, summaries, MLflow logging and reports shared by evaluators
-  rag/                  Multi-format parsing, chunking, TF-IDF / BM25 / RRF
-  llm/                  Ollama/OpenAI generation, RAGAS judge, model readiness
-  storage/              SQLite benchmarks/jobs/runs/traces
+  rag/                  Parsing, OCR, chunking, TF-IDF / BM25 / RRF
+  llm/                  Ollama/OpenAI chat, embeddings and vision, RAGAS judge
+  storage/              SQLite runs/jobs/traces; PostgreSQL documents/chunks
   static/               Browser UI, no CDN or build step
 examples/         Labeled benchmark and runnable integration adapter
-benchmarks/       Synthetic retrieval performance measurement
 tests/            Numerical, parser, pipeline and HTTP integration tests
 docs/             Integration, scalability and interview guides
-scripts/          Installed-adapter verification without paid model calls
 start-dashboard.ps1  Start Observatory with the project environment
 start-mlflow.ps1     Start the local MLflow tracking server
-requirements-dev.txt     Linter used by contributors
-requirements-windows-py313.lock.txt  Verified Windows dependency snapshot
+requirements.txt     All dependencies, grouped by purpose
+docker/              Dockerfile, Compose files and PowerShell wrapper
 ```

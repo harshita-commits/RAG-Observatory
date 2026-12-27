@@ -42,7 +42,13 @@ def import_uploads(store, data):
     name = data.get("name", "Imported documents")
     if not isinstance(name, str) or not name.strip():
         raise ValueError("Dataset name is required")
-    benchmark = chunks_from_files(files, name, data.get("chunk_words", 300), data.get("overlap_words", 50))
+    try:
+        benchmark = chunks_from_files(files, name, data.get("chunk_words", 300), data.get("overlap_words", 50))
+    except ValueError:
+        raise
+    except Exception as exc:
+        # Third-party parsers raise many types on corrupt files; expose only the type.
+        raise ValueError(f"{type(exc).__name__}: file could not be processed") from exc
     return {"id": store.register_benchmark(benchmark), "benchmark": benchmark}
 
 

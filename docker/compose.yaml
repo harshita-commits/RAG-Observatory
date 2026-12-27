@@ -27,7 +27,9 @@ services:
 
   mlflow:
     image: rag-observatory:local
-    build: .
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
     environment:
       MLFLOW_ENABLE_TELEMETRY: "false"
     command: ["mlflow", "server", "--host", "0.0.0.0", "--port", "5000", "--workers", "1", "--backend-store-uri", "sqlite:////app/artifacts/mlflow.db", "--artifacts-destination", "/app/artifacts/mlartifacts", "--allowed-hosts", "mlflow:5000,localhost:5000,127.0.0.1:5000"]
@@ -43,16 +45,37 @@ services:
       start_period: 60s
     restart: unless-stopped
 
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: rag_observatory
+      POSTGRES_USER: rag_observatory
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rag_observatory}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rag_observatory -d rag_observatory"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
   dashboard:
     image: rag-observatory:local
-    build: .
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
     environment:
       OBSERVATORY_BIND_HOST: "0.0.0.0"
+      DATABASE_URL: "postgresql://rag_observatory:${POSTGRES_PASSWORD:-rag_observatory}@postgres:5432/rag_observatory"
       LLM_PROVIDER: "ollama"
       OLLAMA_BASE_URL: "http://ollama:11434"
       GENERATOR_MODEL: ${GENERATOR_MODEL:-llama3.2:3b}
       JUDGE_MODEL: ${JUDGE_MODEL:-llama3.2:3b}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-nomic-embed-text}
+      VISION_MODEL: ${VISION_MODEL:-qwen2.5vl:3b}
       MODEL_TIMEOUT_SECONDS: ${MODEL_TIMEOUT_SECONDS:-600}
       OLLAMA_NUM_THREADS: ${OLLAMA_NUM_THREADS:-4}
       RAGAS_DO_NOT_TRACK: "true"
@@ -68,8 +91,10 @@ services:
         condition: service_healthy
       mlflow:
         condition: service_healthy
+      postgres:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/session', timeout=8)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/session?token_only=1', timeout=8)"]
       interval: 20s
       timeout: 10s
       retries: 5
@@ -79,3 +104,4 @@ volumes:
   ollama-models:
   observatory-data:
   mlflow-data:
+  postgres-data:
