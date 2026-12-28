@@ -186,12 +186,20 @@ class StoredDocument(BaseModel):
     id: str
     collection_id: str
     name: str
+    sha256: str
     vision: bool
     status: Literal["QUEUED", "PROCESSING", "READY", "FAILED"]
     error: str | None
     job_id: str | None
     created_at: datetime
     chunks: int
+
+
+class StoredChunk(BaseModel):
+    id: int
+    kind: Literal["text", "table", "image"]
+    citation: str
+    text: str
 
 
 class ApplicationTraceSummary(BaseModel):

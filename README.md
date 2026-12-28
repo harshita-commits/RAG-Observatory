@@ -74,6 +74,10 @@ print(client.ask(collection, "How many leave days do I get?")["answer"])
 
 PDF text, tables and scanned pages (OCR), spreadsheets and the other formats below are supported, up to 30 MiB per file. `vision=True` also describes diagrams and reads tables from images; this can take a minute or more per page. Answers stream with numbered sources, and each one is recorded under **Application traces**.
 
+Scanned two-column pages are read one column at a time. Recognized patent claims are kept together where their length and page boundaries allow. Search uses embeddings, except that chunks naming a figure, table or claim from the question ("figure 9", "claim 1", "main claim") rank first. An unnumbered patent-claims question also looks for the claims section and its following text chunks. A fixed `top_k` may not cover every claim in a long patent.
+
+`client.document_chunks(document_id, limit=100, offset=0)` (GET `/api/v1/documents/{document_id}/chunks`) returns the stored chunks in order, so you can check whether text, tables and image descriptions were extracted; `limit` is capped at 200. Changes to extraction code or models do not update stored chunks: upload the document to a new collection, or delete the original document and upload it again.
+
 Collections live in PostgreSQL with pgvector. Outside Docker, set `DATABASE_URL`; without a database, everything except document chat still works. PDF reading uses PyMuPDF, which is licensed under the AGPL or a commercial licence.
 
 ## Verified local setup

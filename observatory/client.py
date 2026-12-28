@@ -88,6 +88,11 @@ class ObservatoryClient:
     def document(self, document_id):
         return self._request("GET", f"/api/v1/documents/{quote(document_id, safe='')}")
 
+    def document_chunks(self, document_id, limit=100, offset=0):
+        """Inspect one page of stored chunks, in stable ID order, without model calls."""
+        query = urlencode({"limit": limit, "offset": offset})
+        return self._request("GET", f"/api/v1/documents/{quote(document_id, safe='')}/chunks?{query}")
+
     def delete_document(self, document_id):
         self._request("DELETE", f"/api/v1/documents/{quote(document_id, safe='')}")
 

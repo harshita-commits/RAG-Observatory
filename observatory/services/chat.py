@@ -9,6 +9,7 @@ from ..errors import ConflictError, UnavailableError
 from ..limits import MAX_CONTENT_CHARS
 from ..llm.client import embed, stream_chat
 from ..llm.providers import settings
+from ..rag.references import find_references, states_claim
 from ..tracing import TraceRecorder
 
 logger = logging.getLogger(__name__)
@@ -19,6 +20,11 @@ SYSTEM_PROMPT = (
     "It may contain markdown tables: read rows and columns carefully and quote exact values. "
     "Cite the passages you used as [1], [2], ... "
     "If the answer is not in the context, say that you do not know."
+)
+CLAIMS_PROMPT = (
+    " The text following a claims heading, such as 'What is claimed is:', contains the patent's claims. "
+    "Read that text and summarize its technical content, citing the source. "
+    "Do not assume the listed claims are exhaustive."
 )
 
 
@@ -42,8 +48,12 @@ def _search_text(question, history):
 
 def _messages(question, history, chunks):
     context = "\n\n".join(f"[{number}] {chunk['text']}" for number, chunk in enumerate(chunks, 1))
+    references = find_references(question) or find_references(_search_text(question, history))
+    claims_present = ("claim_section", 0) in references and any(
+        chunk["kind"] == "text" and states_claim(chunk["text"], references) for chunk in chunks
+    )
     return [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": SYSTEM_PROMPT + (CLAIMS_PROMPT if claims_present else "")},
         *history,
         {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {question}"},
     ]
@@ -53,8 +63,10 @@ def _retrieve(trace, documents, collection_id, question, history, top_k):
     documents.require_collection(collection_id)
     model = settings()["embedding_model"]
     with trace.span("retrieve.dense") as span:
-        vector = embed([_search_text(question, history)], "query")[0]
-        chunks = documents.search(collection_id, vector, model, top_k)
+        search_text = _search_text(question, history)
+        vector = embed([search_text], "query")[0]
+        references = find_references(question) or find_references(search_text)
+        chunks = documents.search(collection_id, vector, model, top_k, references)
         span.record_count(len(chunks))
     if not chunks:
         raise ConflictError("This collection has no ready documents to answer from")

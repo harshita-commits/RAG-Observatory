@@ -7,8 +7,10 @@ from pathlib import Path
 
 from ..errors import ConflictError, NotFoundError, UnavailableError
 from ..llm.client import EMBEDDING_DIMENSIONS
+from ..rag.references import STATEMENT_BOOST, mention_pattern, reference_boost, states_claim
 
 LOCAL_DSN = "postgresql://rag_observatory:rag_observatory@127.0.0.1:5433/rag_observatory"
+REFERENCE_CANDIDATES = 200
 # Search is exact within one collection. An approximate index would filter by
 # collection after searching, which can return too few chunks.
 SCHEMA = f"""
@@ -44,7 +46,7 @@ UPDATE documents SET status = 'FAILED', error = 'The server stopped during inges
 WHERE status = 'PROCESSING';
 """
 DOCUMENT = """
-SELECT d.id, d.collection_id, d.name, d.vision, d.status, d.error, d.job_id, d.created_at,
+SELECT d.id, d.collection_id, d.name, d.sha256, d.vision, d.status, d.error, d.job_id, d.created_at,
        (SELECT count(*) FROM chunks WHERE document_id = d.id) AS chunks
 FROM documents d
 """
@@ -152,6 +154,14 @@ class DocumentStore:
         with self.connect() as db:
             return self._document_in(db, document_id)
 
+    def document_chunks(self, document_id, limit=100, offset=0):
+        with self.connect() as db:
+            self._document_in(db, document_id)
+            return db.execute(
+                "SELECT id, kind, citation, text FROM chunks WHERE document_id = %s ORDER BY id LIMIT %s OFFSET %s",
+                (document_id, limit, offset),
+            ).fetchall()
+
     def set_job(self, document_id, job_id):
         with self.connect() as db:
             db.execute("UPDATE documents SET job_id = %s WHERE id = %s", (job_id, document_id))
@@ -182,12 +192,41 @@ class DocumentStore:
                 )
             db.execute("UPDATE documents SET status = 'READY' WHERE id = %s", (document_id,))
 
-    def search(self, collection_id, vector, model, limit):
+    def search(self, collection_id, vector, model, limit, references=frozenset()):
+        """Return the closest chunks; those naming a requested figure, table or claim rank first."""
+        select = (
+            "SELECT c.id, c.document_id, d.name AS source, c.kind, c.citation, c.text, "
+            "1 - (c.embedding <=> %s::vector) AS score "
+            "FROM chunks c JOIN documents d ON d.id = c.document_id "
+            "WHERE d.collection_id = %s AND c.embedding_model = %s "
+        )
+        order = "ORDER BY score DESC, c.id LIMIT %s"
         with self.connect() as db:
-            return db.execute(
-                "SELECT c.id, c.document_id, d.name AS source, c.kind, c.citation, c.text, "
-                "1 - (c.embedding <=> %s::vector) AS score "
-                "FROM chunks c JOIN documents d ON d.id = c.document_id "
-                "WHERE d.collection_id = %s AND c.embedding_model = %s ORDER BY score DESC, c.id LIMIT %s",
-                (vector, collection_id, model, limit),
+            chunks = db.execute(select + order, (vector, collection_id, model, limit)).fetchall()
+            if not references:
+                return chunks
+            chunks += db.execute(
+                select + "AND c.text ~* %s " + order,
+                (vector, collection_id, model, mention_pattern(references), REFERENCE_CANDIDATES),
             ).fetchall()
+            boosts = {c["id"]: reference_boost(c["text"], references) for c in chunks}
+            # Preserve the text following an opening, even across pages or gaps in chunk IDs.
+            openings = [c["id"] for c in chunks if c["kind"] == "text" and states_claim(c["text"], references)]
+            following = db.execute(
+                select + "AND c.id IN (SELECT next.id FROM chunks o CROSS JOIN LATERAL "
+                "(SELECT n.id FROM chunks n WHERE n.document_id = o.document_id AND n.kind = 'text' "
+                "AND n.id > o.id ORDER BY n.id LIMIT %s) next WHERE o.id = ANY(%s)) " + order,
+                (vector, collection_id, model, max(limit - 1, 0), openings, REFERENCE_CANDIDATES),
+            ).fetchall()
+        boosts.update({c["id"]: STATEMENT_BOOST for c in following})
+        unique = {c["id"]: c for c in chunks + following}.values()
+        opening_ids, following_ids = set(openings), {c["id"] for c in following}
+
+        def rank(chunk):
+            if chunk["id"] in opening_ids:
+                return (0, -chunk["score"], chunk["id"])
+            if chunk["id"] in following_ids:
+                return (1, chunk["id"], 0)
+            return (2, -chunk["score"] - boosts[chunk["id"]], chunk["id"])
+
+        return sorted(unique, key=rank)[:limit]

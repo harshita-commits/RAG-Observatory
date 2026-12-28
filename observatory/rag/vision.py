@@ -4,6 +4,7 @@ import io
 import json
 import re
 from functools import lru_cache
+from statistics import median, quantiles
 
 from ..llm.client import describe_image
 from .chunking import Element, clean_text, format_cell
@@ -34,8 +35,50 @@ def _ocr_engine():
     return RapidOCR()
 
 
+def _bounds(result):
+    """Yield (left, top, right, bottom, text) for each recognized line."""
+    for box, text in zip(result.boxes, result.txts):
+        xs, ys = [p[0] for p in box], [p[1] for p in box]
+        yield min(xs), min(ys), max(xs), max(ys), text
+
+
+def _gutter(lines, width):
+    """Return (left, right, top) of the space between two text columns, or None for other layouts."""
+    wide = [line for line in lines if line[2] - line[0] > width * 0.2]
+    left = [line for line in wide if line[2] <= width * 0.515]
+    right = [line for line in wide if line[0] >= width * 0.485]
+    if min(len(left), len(right)) < 10 or len(left) + len(right) < 0.8 * len(wide):
+        return None
+    start, end = median(line[2] for line in left), quantiles([line[0] for line in right], n=10)[0]
+    return (start, end, min(line[1] for line in left + right)) if start < end else None
+
+
+def _read_columns(image, gutter):
+    """Read the left column before the right; erasing the gutter also removes printed line numbers."""
+    from PIL import ImageDraw
+
+    start, end, top = gutter
+    margin = min(8, (end - start) / 4)
+
+    def erase(source):
+        page = source.convert("RGB")
+        ImageDraw.Draw(page).rectangle((start + margin, top, end - margin, page.height), fill="white")
+        return page
+
+    result = _ocr_engine()(_convert(image, erase))
+    if result.txts is None:
+        return ""
+    middle, header, left, right = (start + end) / 2, [], [], []
+    for line in _bounds(result):
+        above = line[3] < top + 10
+        (header if above else left if (line[0] + line[2]) / 2 < middle else right).append(line[4])
+    return clean_text("\n".join(header + left + right))
+
+
 def read_text(image):
     """Return OCR text and the counter-clockwise rotation that would make it upright."""
+    from PIL import Image
+
     result = _ocr_engine()(image)
     if result.txts is None:
         return "", 0
@@ -47,6 +90,11 @@ def read_text(image):
         horizontal += width > height * 1.5
     # Mostly vertical text indicates a page scanned sideways.
     rotation = 270 if vertical >= 3 and vertical > horizontal * 1.5 else 0
+    if not rotation:
+        with Image.open(io.BytesIO(image)) as source:
+            gutter = _gutter(list(_bounds(result)), source.width)
+        if gutter:
+            return _read_columns(image, gutter) or clean_text("\n".join(result.txts)), 0
     return clean_text("\n".join(result.txts)), rotation
 
 

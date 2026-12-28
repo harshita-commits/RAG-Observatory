@@ -13,6 +13,7 @@ from ..services.ingestion import add_document
 from ..storage.documents import DocumentStore
 from . import schemas
 from .dependencies import JobsDep, StoreDep
+from .routes import Limit, Offset
 from .security import require_token
 
 router = APIRouter(
@@ -64,6 +65,14 @@ def upload_document(
 @router.get("/documents/{document_id}")
 def get_document(document_id: str, documents: DocumentsDep) -> schemas.StoredDocument:
     return documents.document(document_id)
+
+
+@router.get("/documents/{document_id}/chunks")
+def list_document_chunks(
+    document_id: str, documents: DocumentsDep, limit: Limit = 100, offset: Offset = 0
+) -> list[schemas.StoredChunk]:
+    """Inspect indexed text and citations without returning embedding vectors."""
+    return documents.document_chunks(document_id, limit, offset)
 
 
 @write.delete("/documents/{document_id}", status_code=204)
