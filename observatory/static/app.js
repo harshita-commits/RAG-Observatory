@@ -14,22 +14,60 @@ const avg = (r, k) => r?.summary?.[k]?.mean ?? null;
 let runs = [], traces = [], selected = '', view = 'overview';
 let datasets = [], session = null, draft = null, draftId = '', jobTimer = null;
 
-async function api(path) {
-  const response = await fetch(path);
-  const data = await response.json();
-  if (!response.ok) throw Error(data.error || 'Request failed');
+async function api(path, options) {
+  const response = await fetch(path, options);
+  const data = response.status === 204 ? null : await response.json();
+  if (!response.ok) throw Object.assign(Error(data.error || 'Request failed'), { status: response.status });
   return data;
 }
 
-async function post(path, data) {
-  const response = await fetch(path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Observatory-Token': session.token },
-    body: JSON.stringify(data),
-  });
-  const result = await response.json();
-  if (!response.ok) throw Error(result.error || 'Request failed');
-  return result;
+function post(path, data) {
+  return api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+}
+
+function showSignIn() {
+  session = null;
+  $('#main').innerHTML = `${title('SIGN IN', 'Welcome back.', 'Use your team account.')}<form id="sign-in"><label for="email">Email</label><input id="email" type="email" autocomplete="username" required><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required><button class="primary" type="submit">Sign in</button></form><div id="sign-in-message" role="alert"></div><p>New here? <button id="show-sign-up" class="link" type="button">Create an account</button></p>`;
+  $('#show-sign-up').onclick = showSignUp;
+  $('#sign-in').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      await post('/api/v1/session', { email: $('#email').value, password: $('#password').value });
+    } catch (err) {
+      message('#sign-in-message', err.message, true);
+      return;
+    }
+    refresh().catch(showError);
+  };
+}
+
+function showSignUp() {
+  $('#main').innerHTML = `${title('SIGN UP', 'Create an account.', 'Collections, datasets, experiments and jobs are shared with other accounts.')}<form id="sign-up"><label for="email">Email</label><input id="email" type="email" maxlength="254" autocomplete="username" required><label for="password">Password (at least 12 characters)</label><input id="password" type="password" minlength="12" maxlength="1000" autocomplete="new-password" required><label for="confirm-password">Confirm password</label><input id="confirm-password" type="password" autocomplete="new-password" required><button class="primary" type="submit">Create account</button></form><div id="sign-up-message" role="alert"></div><p>Already have an account? <button id="show-sign-in" class="link" type="button">Sign in</button></p>`;
+  $('#show-sign-in').onclick = showSignIn;
+  $('#sign-up').onsubmit = async e => {
+    e.preventDefault();
+    if ($('#password').value !== $('#confirm-password').value) {
+      message('#sign-up-message', 'Passwords do not match.', true);
+      return;
+    }
+    const email = $('#email').value;
+    try {
+      await post('/api/v1/accounts', { email, password: $('#password').value });
+    } catch (err) {
+      message('#sign-up-message', err.message, true);
+      return;
+    }
+    showSignIn();
+    $('#email').value = email;
+    message('#sign-in-message', 'Account created. Sign in with your new password.');
+  };
+}
+
+async function createApiKey() {
+  const name = prompt('Name this API key, for example "notebook"');
+  if (!name) return;
+  const { key } = await post('/api/v1/api-keys', { name });
+  prompt('Copy the key now. It is not shown again.', key);
 }
 
 function title(kicker, heading, subtitle, action = '') {
@@ -168,18 +206,29 @@ function traceView() {
     + panel('Trace explorer', subtitle, `<div id="trace-table">${traceTable(traces, isExternal)}</div>`);
 }
 
-async function applicationTraceView() {
-  const items = await api('/api/v1/application-traces?limit=100');
-  const rows = items.map(
-    t => `<tr><td><div class="name">${esc(t.name)}</div><span class="mono">${esc(t.id)}</span></td><td>${esc(t.project)}</td><td>${esc(t.started_at)}</td><td>${fmt(t.duration_ms, 2)} ms</td><td>${badge(t.status, t.status === 'ERROR' ? 'error' : '')}</td><td><button class="link open-app-trace" data-id="${esc(t.id)}">Inspect →</button></td></tr>`,
-  ).join('');
+function applicationTraceView() {
+  const scope = session.admin ? 'Everyone\'s traces, because you are an admin' : 'Only you and admins can see these traces';
   return title('APPLICATION TELEMETRY', 'See your pipeline.', 'Inspect instrumented application requests without a benchmark or evaluation run.')
     + `<div class="notice">Only instrumented stages are shown. Content is captured only when explicitly enabled by your application; missing data is not inferred.</div>`
-    + panel(
-      'Application traces',
-      'Latest 100 completed traces · refresh to load new requests',
-      `<div class="table-scroll"><table><thead><tr><th>Request</th><th>Project</th><th>Started</th><th>Duration</th><th>Status</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="6">No application traces yet. Instrument your application using the tracing quickstart.</td></tr>'}</tbody></table></div>`,
-    );
+    + `<div class="filters"><input id="app-trace-search" type="search" placeholder="Search questions, projects or IDs, then press Enter" aria-label="Search traces"><select id="app-trace-status" aria-label="Status"><option value="">Any status</option><option value="OK">OK</option><option value="ERROR">Errors only</option></select><select id="app-trace-days" aria-label="Period"><option value="">Any time</option><option value="1">Last 24 hours</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select></div>`
+    + panel('Application traces', `${scope} · latest 100 matches`, '<div id="app-trace-table"></div>');
+}
+
+async function loadApplicationTraces() {
+  const query = new URLSearchParams({ limit: 100, search: $('#app-trace-search').value });
+  const days = $('#app-trace-days').value;
+  if ($('#app-trace-status').value) query.set('status', $('#app-trace-status').value);
+  if (days) query.set('since', new Date(Date.now() - days * 86400000).toISOString());
+  const items = await api(`/api/v1/application-traces?${query}`);
+  const rows = items.map(
+    t => `<tr><td style="max-width:350px;white-space:normal"><div class="name">${esc(t.question || t.name)}</div><span class="mono">${esc(t.id.slice(0, 12))}</span></td>${session.admin ? `<td>${esc(t.user || 'No owner')}</td>` : ''}<td>${esc(t.project)}</td><td>${esc(new Date(t.started_at).toLocaleString())}</td><td>${fmt(t.duration_ms / 1000, 1)} s</td><td>${t.ttft_ms == null ? '—' : `${fmt(t.ttft_ms / 1000, 1)} s`}</td><td>${esc(t.model || '—')}<div class="mono">${esc(t.input_tokens ?? '—')} in / ${esc(t.output_tokens ?? '—')} out</div></td><td>${badge(t.status, t.status === 'ERROR' ? 'error' : '')}</td><td><button class="link open-app-trace" data-id="${esc(t.id)}">Inspect →</button></td></tr>`,
+  ).join('');
+  $('#app-trace-table').innerHTML = rows
+    ? `<div class="table-scroll"><table><thead><tr><th>Request</th>${session.admin ? '<th>User</th>' : ''}<th>Project</th><th>Started</th><th>Duration</th><th>TTFT</th><th>Model / tokens</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
+    : '<p class="muted">No matching traces. Ask a document question, or instrument your application using the tracing quickstart.</p>';
+  document.querySelectorAll('.open-app-trace').forEach(b => {
+    b.onclick = () => openApplicationTrace(b.dataset.id).catch(showError);
+  });
 }
 
 async function openApplicationTrace(id) {
@@ -324,9 +373,11 @@ function bind() {
     b.onclick = () => { selected = b.dataset.id; navigate('traces'); };
   });
   bindTraces();
-  document.querySelectorAll('.open-app-trace').forEach(b => {
-    b.onclick = () => openApplicationTrace(b.dataset.id).catch(showError);
-  });
+  if ($('#app-trace-search')) {
+    const load = () => loadApplicationTraces().catch(showError);
+    ['#app-trace-search', '#app-trace-status', '#app-trace-days'].forEach(id => { $(id).onchange = load; });
+    load();
+  }
   if ($('#trace-search')) {
     const filter = () => {
       const term = $('#trace-search').value.toLowerCase();
@@ -382,7 +433,7 @@ function renderTraceDetail(t) {
   ).join('');
   const attempts = t.model_attempts && t.model_attempts.length
     ? t.model_attempts.map(
-      (a, i) => `<div class="evidence"><strong>Attempt ${i + 1}: ${esc(a.provider || a.model || 'unknown')}</strong><p class="mono">${esc(a.model || '')} · ${fmt(a.latency_ms, 2)} ms · ${esc(a.status || 'OK')}</p>${a.provider_request_id ? `<p>Provider request: ${esc(a.provider_request_id)}</p>` : ''}<p>Tokens: ${esc(a.input_tokens ?? '—')} input / ${esc(a.output_tokens ?? '—')} output · finish: ${esc(a.finish_reason || '—')}</p></div>`,
+      (a, i) => `<div class="evidence"><strong>Attempt ${i + 1}: ${esc(a.provider || a.model || 'unknown')}</strong><p class="mono">${esc(a.model || '')} · ${fmt(a.latency_ms, 2)} ms · ${esc(a.status || 'OK')}</p>${a.provider_request_id ? `<p>Provider request: ${esc(a.provider_request_id)}</p>` : ''}<p>Time to first token (TTFT): ${a.ttft_ms == null ? '—' : `${fmt(a.ttft_ms, 0)} ms`}</p><p>Tokens: ${esc(a.input_tokens ?? '—')} input / ${esc(a.output_tokens ?? '—')} output · finish: ${esc(a.finish_reason || '—')}</p></div>`,
     ).join('')
     : '<p class="page-note">No provider attempt metadata was reported.</p>';
   const spanRows = t.spans.map(s => {
@@ -394,7 +445,7 @@ function renderTraceDetail(t) {
     ([k, v]) => `<div class="split" style="justify-content:space-between;margin:9px 0;font-size:11px"><span>${esc(k.replaceAll('_', ' '))}</span><strong>${fmt(v)}</strong></div>`,
   ).join('') || `<p class="page-note">${esc(t.metrics_note || 'No metrics recorded.')}</p>`;
 
-  $('#trace-detail').innerHTML = `<div class="eyebrow">${esc(t.request_id || t.trace_id)} / ${esc(t.case_id)}</div><div class="trace-q">${esc(t.question)}</div><div class="answer"><h3>Generated response</h3>${esc(t.answer || 'No response: pipeline failed.')}</div><div class="trace-grid"><div><h3>Reference answer</h3><p class="prose">${esc(t.reference)}</p></div><div><h3>Request signals</h3>${t.flags.length ? t.flags.map(f => badge(f.replaceAll('_', ' '), 'warn')).join(' ') : badge('No flags')}<p class="mono">${fmt(t.latency_ms, 3)} ms · ${esc(t.usage.model)} · ${esc(t.usage.token_source)} tokens</p></div></div><h3>Captured request content</h3>${contentDetails || '<p class="page-note">No content captured.</p>'}<details><summary>Request metadata</summary><pre>${esc(JSON.stringify(t.request_metadata || {}, null, 2))}</pre></details><h3>Connected span tree</h3>${spanRows}<p class="page-note">Root span ${esc(root?.id || 'not recorded')} · parent/child IDs and measured offsets are persisted with every request.</p><div class="trace-grid" style="margin-top:24px"><div><h3>Retrieval candidates</h3>${candidateDetails || '<p class="page-note">No retrieval candidates recorded.</p>'}</div><div><h3>Model attempts</h3>${attempts}<h3 style="margin-top:20px">Evaluation</h3>${evaluationRows}<details><summary>Inspect span payloads</summary><pre>${esc(JSON.stringify(t.spans, null, 2))}</pre></details></div></div>`;
+  $('#trace-detail').innerHTML = `<div class="eyebrow">${esc(t.request_id || t.trace_id)} / ${esc(t.case_id)}</div><div class="trace-q">${esc(t.question)}</div><div class="answer"><h3>Generated response</h3>${esc(t.answer || 'No response: pipeline failed.')}</div><div class="trace-grid"><div><h3>Reference answer</h3><p class="prose">${esc(t.reference)}</p></div><div><h3>Request signals</h3>${t.flags.length ? t.flags.map(f => badge(f.replaceAll('_', ' '), 'warn')).join(' ') : badge('No flags')}<p class="mono">${fmt(t.latency_ms, 3)} ms${t.model_attempts?.at(-1)?.ttft_ms == null ? '' : ` · TTFT ${fmt(t.model_attempts.at(-1).ttft_ms, 0)} ms`} · ${esc(t.usage.model)} · ${esc(t.usage.token_source)} tokens</p></div></div><h3>Captured request content</h3>${contentDetails || '<p class="page-note">No content captured.</p>'}<details><summary>Request metadata</summary><pre>${esc(JSON.stringify(t.request_metadata || {}, null, 2))}</pre></details><h3>Connected span tree</h3>${spanRows}<p class="page-note">Root span ${esc(root?.id || 'not recorded')} · parent/child IDs and measured offsets are persisted with every request.</p><div class="trace-grid" style="margin-top:24px"><div><h3>Retrieval candidates</h3>${candidateDetails || '<p class="page-note">No retrieval candidates recorded.</p>'}</div><div><h3>Model attempts</h3>${attempts}<h3 style="margin-top:20px">Evaluation</h3>${evaluationRows}<details><summary>Inspect span payloads</summary><pre>${esc(JSON.stringify(t.spans, null, 2))}</pre></details></div></div>`;
   $('#trace-dialog').showModal();
 }
 
@@ -403,11 +454,13 @@ function navigate(v) {
     clearInterval(jobTimer);
     jobTimer = null;
   }
+  if (!session) return showSignIn();
   view = v;
   render().then(() => window.scrollTo(0, 0)).catch(showError);
 }
 
 function showError(e) {
+  if (e.status === 401) return showSignIn();
   $('#main').innerHTML = `<p class="error-message">${esc(e.message)}</p>`;
 }
 
@@ -476,12 +529,13 @@ function apiConnector() {
   return panel(
     'Connect through the API',
     'Save labels once. Your project sends only its actual predictions.',
-    `<div class="panel-body prose"><p>1. Save a labeled benchmark in Run experiments, using your own pipeline's chunk IDs. Do not launch the built-in pipeline.</p><p>2. Choose that benchmark below and generate a Python HTTP example. No Observatory package installation is needed in your project.</p><div class="form-grid"><label>Saved benchmark<select id="connect-dataset">${datasetOptions(draftId)}</select></label><label>Question split<select id="connect-split"><option>test</option><option>dev</option></select></label><label>Project / corpus version<input id="connect-project" value="my-rag-corpus-v1" required></label></div><button class="primary" id="generate-connector">Generate API example</button><div id="connect-message" role="status"></div><div id="connect-example" hidden><p>3. Replace the <code>predict(question)</code> function with your own pipeline call. Return its answer and retrieved chunks in rank order, with stable IDs matching the labels. Run this code in your project's environment on this machine.</p><button class="quiet" id="copy-connector">Copy Python code</button><pre id="connect-code"></pre><p>The API requires one prediction for every question in the selected split. It never runs Observatory's retriever or generator. A job ID means accepted, not passed; inspect the results after completion.</p></div><p>This is a loopback-only connection, not a public ingestion endpoint. The script obtains a fresh local session token; no token is embedded in the example. Labels are excluded from the questions endpoint, but remain accessible to trusted local clients through the full benchmark API.</p></div>`,
+    `<div class="panel-body prose"><p>1. Save a labeled benchmark in Run experiments, using your own pipeline's chunk IDs. Do not launch the built-in pipeline.</p><p>2. Choose that benchmark below and generate a Python HTTP example. No Observatory package installation is needed in your project.</p><div class="form-grid"><label>Saved benchmark<select id="connect-dataset">${datasetOptions(draftId)}</select></label><label>Question split<select id="connect-split"><option>test</option><option>dev</option></select></label><label>Project / corpus version<input id="connect-project" value="my-rag-corpus-v1" required></label></div><button class="primary" id="generate-connector">Generate API example</button><div id="connect-message" role="status"></div><div id="connect-example" hidden><p>3. Replace the <code>predict(question)</code> function with your own pipeline call. Return its answer and retrieved chunks in rank order, with stable IDs matching the labels. Run this code in your project's environment on this machine.</p><button class="quiet" id="copy-connector">Copy Python code</button><pre id="connect-code"></pre><p>The API requires one prediction for every question in the selected split. It never runs Observatory's retriever or generator. A job ID means accepted, not passed; inspect the results after completion.</p></div><p>This is a loopback-only connection, not a public ingestion endpoint. The script reads your API key from OBSERVATORY_API_KEY. Labels are excluded from the questions endpoint, but remain accessible to trusted local clients through the full benchmark API.</p></div>`,
   );
 }
 
 function connectorCode(baseUrl, datasetId, split, project) {
   return `import json
+import os
 import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -499,10 +553,8 @@ def predict(question):
     raise NotImplementedError("Connect your RAG pipeline here")
 
 
-def api(method, path, payload=None, token=None):
-    headers = {"Content-Type": "application/json"}
-    if token:
-        headers["X-Observatory-Token"] = token
+def api(method, path, payload=None):
+    headers = {"Content-Type": "application/json", "Authorization": "Bearer " + os.environ["OBSERVATORY_API_KEY"]}
     body = json.dumps(payload, allow_nan=False).encode() if payload is not None else None
     try:
         with urlopen(Request(BASE_URL + path, body, headers, method=method), timeout=60) as response:
@@ -511,7 +563,6 @@ def api(method, path, payload=None, token=None):
         raise RuntimeError(f"Observatory HTTP {error.code}: {error.read().decode()}") from error
 
 
-token = api("GET", "/api/v1/session?token_only=1")["token"]
 cases = api("GET", "/api/v1/datasets/" + DATASET_ID + "/questions?split=" + SPLIT)["cases"]
 predictions = []
 for case in cases:
@@ -532,7 +583,7 @@ job = api("POST", "/api/v1/predictions", {
     "pipeline_config": {"version": "baseline"},
     "ragas": False,
     "mlflow": False,
-}, token)
+})
 print("Accepted job:", job["id"])
 print("Open Observatory > Integrations > Recent jobs to inspect results.")
 print("Or poll:", BASE_URL + "/api/v1/jobs/" + job["id"])
@@ -629,15 +680,19 @@ async function loadJobs() {
   if (!$('#job-list')) return;
   const jobs = await api('/api/v1/jobs');
   const rows = jobs.map(j => {
-    const tone = j.status === 'FAILED' || j.status === 'INTERRUPTED' ? 'error' : j.status === 'COMPLETE' ? '' : 'neutral';
+    const tone = j.status === 'FAILED' ? 'error' : j.status === 'COMPLETE' ? '' : 'neutral';
+    const action = { QUEUED: 'cancel', RUNNING: 'cancel', FAILED: 'retry', CANCELLED: 'retry' }[j.status];
     const outcome = j.run_id
       ? `<button class="link job-result" data-run="${esc(j.run_id)}">Inspect results →</button>`
       : esc(j.error || '—');
-    return `<tr><td class="mono">${esc(j.id.slice(0, 12))}</td><td>${badge(j.status, tone)}</td><td>${j.progress} / ${j.total}</td><td>${outcome}</td></tr>`;
+    return `<tr><td class="mono">${esc(j.id.slice(0, 12))}</td><td>${badge(j.status, tone)}</td><td>${j.progress} / ${j.total}</td><td>${outcome} ${action ? `<button class="link job-action" data-id="${esc(j.id)}" data-action="${action}">${action === 'cancel' ? 'Cancel' : 'Retry'}</button>` : ''}</td></tr>`;
   }).join('');
   $('#job-list').innerHTML = jobs.length
     ? `<div class="table-scroll"><table><thead><tr><th>Job</th><th>Status</th><th>Progress</th><th>Result / error</th></tr></thead><tbody>${rows}</tbody></table></div>`
     : '<p class="muted">No jobs yet. Configure an experiment above.</p>';
+  document.querySelectorAll('.job-action').forEach(b => {
+    b.onclick = () => post(`/api/v1/jobs/${b.dataset.id}/${b.dataset.action}`, {}).then(loadJobs).catch(showError);
+  });
   document.querySelectorAll('.job-result').forEach(b => {
     b.onclick = async () => {
       runs = await api('/api/v1/runs');
@@ -814,5 +869,7 @@ function bindWorkbench() {
 
 document.querySelectorAll('nav button').forEach(b => { b.onclick = () => navigate(b.dataset.view); });
 $('#refresh').onclick = () => refresh().catch(showError);
+$('#api-key').onclick = () => createApiKey().catch(showError);
+$('#sign-out').onclick = () => api('/api/v1/session', { method: 'DELETE' }).then(() => location.reload()).catch(showError);
 $('#close-dialog').onclick = () => $('#trace-dialog').close();
 refresh().catch(showError);

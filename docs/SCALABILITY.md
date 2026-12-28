@@ -12,13 +12,13 @@ This is a **single-host research workbench**. The changes below make local batch
 | Fusion | Rank fusion of lexical candidates | RRF still needs sorted component rankings |
 | Experiments | Background worker | Long generation/evaluation runs do not occupy a browser request |
 | Backpressure | Maximum eight queued/running jobs | Reject submissions with 429 instead of growing an unbounded queue |
-| Persistence | SQLite WAL + indexed job/trace queries | Durable local statuses with concurrent readers and serialized writes |
+| Persistence | PostgreSQL + indexed job/trace queries | Durable state shared by the API and worker processes |
 | UI/API reads | Limit/offset pagination | Avoid returning all trace records on each dashboard refresh |
 | Ingestion | File/archive/chunk bounds | Explicit resource guardrails; not a parser sandbox |
 
 One worker processes jobs serially, including their per-question calls. This keeps the local MLflow run context simple and limits provider pressure. It does not implement parallel provider evaluation or throughput tuning.
 
-Queued requests survive restart. Previously running jobs are marked `INTERRUPTED` and must be resubmitted. Progress counts persist, but individual partially completed job requests are not resumed or replayed automatically. Provider calls may already have incurred charges before an interruption. Run cancellation and cross-process worker coordination are not implemented.
+Jobs survive restarts. An interrupted job starts again from the beginning, up to three times, so provider calls may be charged again. Running jobs can be cancelled between pages or questions. A database lock allows one active worker; others wait as standbys.
 
 ## Local synthetic measurements
 
@@ -34,7 +34,7 @@ At 5,000 chunks the index build took about 1.61 seconds with tracemalloc enabled
 
 The script (`benchmarks/scale.py`) is in Git history at `2a512c7`. The numbers above are a recorded example, not a performance SLA.
 
-**Excluded:** file extraction, HTTP and JSON transfer, hosted generation, judge/embedding requests, retries, statistics/bootstrap, SQLite/artifact write throughput, concurrent users and long-running reliability. Therefore these sub-millisecond retrieval numbers are not end-to-end LLM request latencies or supported application QPS.
+**Excluded:** file extraction, HTTP and JSON transfer, hosted generation, judge/embedding requests, retries, statistics/bootstrap, database write throughput, concurrent users and long-running reliability. Therefore these sub-millisecond retrieval numbers are not end-to-end LLM request latencies or supported application QPS.
 
 ## Current bottlenecks
 
@@ -42,7 +42,7 @@ The script (`benchmarks/scale.py`) is in Git history at `2a512c7`. The numbers a
 2. Frequent query terms can still touch most documents. RRF sorts candidate rankings, and TF-IDF retains in-memory term weights.
 3. Evaluation cases run serially. Hosted LLM and RAGAS calls can dominate runtime and cost.
 4. Bootstrap work grows with metric count, question count and 2,000 resamples. It is not incremental.
-5. SQLite serializes writers; a network-shared SQLite file or multiple server processes are not supported deployment designs.
+5. Each database operation opens a connection (about 17 ms measured locally), and rate limits are counted in one server process.
 6. Reports duplicate evidence across question results; retention policies, trace sampling, compression and artifact object storage are not implemented.
 7. Benchmark imports run in the request handler; document chat ingestion shares the single background worker with experiments. Parsing is bounded and in memory, not an isolated parser worker with hard CPU/memory timeouts. File limits do not guarantee every pathological document is cheap to parse.
 8. The dashboard lists the latest 100 runs/first 100 traces; clients can paginate further, but the UI is not a large-log exploration system.

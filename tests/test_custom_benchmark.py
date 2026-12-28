@@ -6,24 +6,22 @@ from pathlib import Path
 
 from observatory.evaluation.benchmark import fingerprint, import_documents, load, validate
 from observatory.evaluation.experiment import compare, run_experiment
-from observatory.storage.sqlite import Store
+from tests.support import DatabaseCase
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "benchmark.json"
 
 
-class CustomBenchmarkTests(unittest.TestCase):
+class CustomBenchmarkTests(DatabaseCase):
     def test_example_runs_and_uses_custom_evidence_and_labels(self):
-        with tempfile.TemporaryDirectory() as folder:
-            store = Store(Path(folder) / "db.sqlite")
-            run = run_experiment(store, top_k=1, dataset_path=EXAMPLE)
-            self.assertEqual(run["dataset"]["name"], "Example leave policy")
-            self.assertEqual(run["dataset"]["documents"], 1)
-            records = store.traces(run["id"])
-            self.assertEqual({r["case_id"] for r in records}, {"leave-dev-1", "leave-dev-2"})
-            self.assertEqual(records[0]["retrieved"][0]["id"], "leave-policy-1")
-            self.assertEqual(run["summary"]["recall_at_k"]["mean"], 1)
-            self.assertEqual(run["summary"]["abstention_accuracy"]["mean"], 1)
-            self.assertTrue(all(g["passed"] for g in run["gates"].values()))
+        run = run_experiment(self.store, top_k=1, dataset_path=EXAMPLE)
+        self.assertEqual(run["dataset"]["name"], "Example leave policy")
+        self.assertEqual(run["dataset"]["documents"], 1)
+        records = self.store.traces(run["id"])
+        self.assertEqual({r["case_id"] for r in records}, {"leave-dev-1", "leave-dev-2"})
+        self.assertEqual(records[0]["retrieved"][0]["id"], "leave-policy-1")
+        self.assertEqual(run["summary"]["recall_at_k"]["mean"], 1)
+        self.assertEqual(run["summary"]["abstention_accuracy"]["mean"], 1)
+        self.assertTrue(all(g["passed"] for g in run["gates"].values()))
 
     def test_invalid_labels_and_duplicate_ids_are_rejected(self):
         for mutation in (
@@ -65,7 +63,7 @@ class CustomBenchmarkTests(unittest.TestCase):
 
     def test_empty_selected_split_and_cross_dataset_comparison_rejected(self):
         with tempfile.TemporaryDirectory() as folder:
-            store = Store(Path(folder) / "db.sqlite")
+            store = self.store
             data = load(EXAMPLE)
             data["cases"] = [c for c in data["cases"] if c["split"] == "dev"]
             custom = Path(folder) / "custom.json"

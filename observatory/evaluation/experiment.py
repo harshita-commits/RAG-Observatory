@@ -17,7 +17,6 @@ from .runs import (
     record_ragas,
     record_score,
     retrieval_candidates,
-    save_run,
     summarize_run,
     tracked_run,
 )
@@ -258,7 +257,7 @@ def run_experiment(
             log_run(mlflow, run)
             mlflow.log_dict(benchmark, "benchmark.json")
             mlflow.log_text(SYSTEM_PROMPT, "system_prompt.txt")
-        save_run(store, run, records)
+        store.save(run, records)
     return run
 
 

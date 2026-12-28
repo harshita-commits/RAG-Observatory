@@ -1,7 +1,6 @@
 """Building, scoring, tracking and saving runs, shared by every evaluator."""
 
 import hashlib
-import json
 import platform
 import uuid
 from contextlib import contextmanager
@@ -147,11 +146,3 @@ def log_run(mlflow, run):
         elif isinstance(value, (float, int)):
             mlflow.log_metric(key, value)
     mlflow.log_dict(run, "report.json")
-
-
-def save_run(store, run, records):
-    store.save(run, records)
-    reports = store.path.parent / "reports"
-    reports.mkdir(parents=True, exist_ok=True)
-    report = json.dumps({"run": run, "records": records}, indent=2, allow_nan=False)
-    (reports / f"{run['id']}.json").write_text(report, encoding="utf-8")

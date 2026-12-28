@@ -37,6 +37,7 @@ ATTEMPT_FIELDS = {
     "model",
     "status",
     "latency_ms",
+    "ttft_ms",
     "input_tokens",
     "output_tokens",
     "finish_reason",
@@ -155,8 +156,9 @@ def validate_attempts(items):
         for key in ("model", "provider", "finish_reason", "provider_request_id"):
             if item.get(key) is not None:
                 validate_text(item[key], key, 256)
-        if item.get("latency_ms") is not None:
-            validate_nonnegative_number(item["latency_ms"], "attempt latency")
+        for key in ("latency_ms", "ttft_ms"):
+            if item.get(key) is not None:
+                validate_nonnegative_number(item[key], f"attempt {key}")
         for key in ("input_tokens", "output_tokens"):
             if item.get(key) is not None and (type(item[key]) is not int or item[key] < 0):
                 raise ValueError(f"{key} must be a nonnegative integer")

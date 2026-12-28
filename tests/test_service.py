@@ -10,8 +10,8 @@ from urllib.request import Request, urlopen
 from observatory.client import ObservatoryAPIError
 from observatory.evaluation.benchmark import load
 from observatory.evaluation.external import evaluate_external
-from observatory.tracing import ApplicationTracer
-from tests.support import ServerCase
+from observatory.tracing import ApplicationTracer, TraceRecorder
+from tests.support import EMAIL, PASSWORD, ServerCase
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "benchmark.json"
 
@@ -21,7 +21,7 @@ class ServiceTests(ServerCase):
         dataset = self.client.register_benchmark(load(EXAMPLE))
         job = self.client.run_experiment(dataset, top_k=1)
         self.assertEqual(job["status"], "QUEUED")
-        self.assertTrue(self.jobs.process_one())
+        self.assertTrue(self.worker.process_one())
         done = self.client.job(job["id"])
         self.assertEqual(done["status"], "COMPLETE")
         self.assertEqual(done["progress"], 2)
@@ -29,11 +29,12 @@ class ServiceTests(ServerCase):
         self.assertEqual(self.client.run(done["run_id"])["id"], done["run_id"])
         self.assertEqual(len(self.store.traces(done["run_id"])), 2)
         self.assertNotIn("request", done)
-        self.client.token = "stale-token"
-        self.assertTrue(self.client.register_benchmark(load(EXAMPLE)))
 
     def test_background_worker_completes_without_blocking_api(self):
-        self.jobs.start()
+        worker = threading.Thread(target=self.worker.run)
+        worker.start()
+        self.addCleanup(worker.join)
+        self.addCleanup(self.worker.stop.set)
         dataset = self.client.register_benchmark(load(EXAMPLE))
         job = self.client.run_experiment(dataset, top_k=1)
         done = self.client.wait(job["id"], timeout=10, interval=0.05)
@@ -85,7 +86,7 @@ class ServiceTests(ServerCase):
             return {"response": "I do not know based on the available evidence.", "contexts": []}
 
         job = self.client.evaluate_pipeline("existing-rag-v1", load(EXAMPLE), pipeline, split="test")
-        self.jobs.process_one()
+        self.worker.process_one()
         done = self.client.wait(job["id"])
         run = self.store.run(done["run_id"])
         self.assertEqual(run["config"]["mode"], "external")
@@ -102,19 +103,84 @@ class ServiceTests(ServerCase):
             self.assertIn("answer", trace["content"])
             self.assertEqual(trace["request_metadata"]["source"], "external-predictions")
 
-    def test_security_rejects_missing_token_and_foreign_origin(self):
-        for headers in (
-            {"Content-Type": "application/json"},
-            {
-                "Content-Type": "application/json",
-                "Origin": "https://evil.example",
-                "X-Observatory-Token": self.client.token,
-            },
-        ):
-            with self.assertRaises(HTTPError) as error:
-                urlopen(Request(self.base + "/api/v1/datasets", b"{}", headers), timeout=5)
-            self.assertEqual(error.exception.code, 403)
-            error.exception.close()
+    def test_every_endpoint_needs_a_valid_key_and_its_own_origin(self):
+        public = {("/api/v1/health", "get"), ("/api/v1/session", "post"), ("/api/v1/accounts", "post")}
+        for path, methods in self.client._request("GET", "/openapi.json")["paths"].items():
+            for method in methods:
+                if (path, method) in public:
+                    continue
+                for headers in ({}, {"Authorization": "Bearer wrong"}):
+                    request = Request(self.base + path, headers=headers, method=method.upper())
+                    with self.subTest(path=path, method=method), self.assertRaises(HTTPError) as error:
+                        urlopen(request, timeout=5)
+                    self.assertEqual(error.exception.code, 401)
+                    error.exception.close()
+        self.assertEqual(self.request_error("/api/v1/datasets", b"{}", Origin="https://evil.example")[0], 403)
+
+    def test_sign_up_and_duplicate_cannot_reset_existing_password(self):
+        body = json.dumps({"email": " New@Example.com ", "password": PASSWORD}).encode()
+        headers = {"Content-Type": "application/json"}
+        with urlopen(Request(self.base + "/api/v1/accounts", body, headers)) as response:
+            self.assertEqual(response.status, 201)
+        login = json.dumps({"email": "new@example.com", "password": PASSWORD}).encode()
+        with urlopen(Request(self.base + "/api/v1/session", login, headers)) as response:
+            cookie = response.headers["Set-Cookie"].split(";")[0]
+        with urlopen(Request(self.base + "/api/v1/session", headers={"Cookie": cookie})) as response:
+            account = json.load(response)
+            self.assertEqual(account["email"], "new@example.com")
+            self.assertFalse(account["admin"])
+
+        duplicate = json.dumps({"email": "NEW@example.com", "password": "another long password"}).encode()
+        self.assertEqual(self.request_error("/api/v1/accounts", duplicate)[0], 409)
+        self.assertIsNotNone(self.users.sign_in("new@example.com", PASSWORD))
+        self.assertIsNone(self.users.sign_in("new@example.com", "another long password"))
+
+    def test_sign_up_rejects_invalid_input_and_limits_attempts(self):
+        for email, password in (("bad-email", PASSWORD), ("new@example.com", "short")):
+            body = json.dumps({"email": email, "password": password}).encode()
+            self.assertEqual(self.request_error("/api/v1/accounts", body)[0], 400)
+        body = json.dumps({"email": "new@example.com", "password": PASSWORD}).encode()
+        with urlopen(Request(self.base + "/api/v1/accounts", body, {"Content-Type": "application/json"})) as response:
+            self.assertEqual(response.status, 201)
+        for _ in range(7):
+            self.assertEqual(self.request_error("/api/v1/accounts", body)[0], 409)
+        self.assertEqual(self.request_error("/api/v1/accounts", body)[0], 429)
+
+    def test_sign_in_sessions_and_key_revocation(self):
+        body = json.dumps({"email": EMAIL.upper(), "password": PASSWORD}).encode()
+        with urlopen(Request(self.base + "/api/v1/session", body, {"Content-Type": "application/json"})) as response:
+            cookie = response.headers["Set-Cookie"]
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("SameSite=strict", cookie)
+        signed_in = {"Cookie": cookie.split(";")[0]}
+        with urlopen(Request(self.base + "/api/v1/session", headers=signed_in)) as response:
+            self.assertEqual(json.load(response)["email"], EMAIL)
+        with urlopen(Request(self.base + "/api/v1/session", headers=signed_in, method="DELETE")):
+            pass
+        with self.assertRaises(HTTPError) as error:
+            urlopen(Request(self.base + "/api/v1/session", headers=signed_in))
+        error.exception.close()
+        with self.database.connect() as db:
+            self.assertNotIn(self.api_key, str(db.execute("SELECT * FROM tokens").fetchall()))
+        [key] = self.client._request("GET", "/api/v1/api-keys")
+        self.client._request("DELETE", f"/api/v1/api-keys/{key['id']}")
+        with self.assertRaises(ObservatoryAPIError) as revoked:
+            self.client.runs()
+        self.assertEqual(revoked.exception.status, 401)
+
+    def test_password_guessing_is_limited_and_reset_ends_sessions(self):
+        session = self.users.sign_in(EMAIL, PASSWORD)
+        wrong = json.dumps({"email": EMAIL, "password": "wrong"}).encode()
+        statuses = [self.request_error("/api/v1/session", wrong)[0] for _ in range(11)]
+        self.assertEqual(statuses[0], 401)
+        self.assertEqual(statuses[-1], 429)
+        self.users.set_password(EMAIL, "a different passphrase")
+        self.assertIsNone(self.users.authenticate(session))
+        self.assertIsNone(self.users.sign_in(EMAIL, PASSWORD))
+        with self.assertRaises(ValueError):
+            self.users.set_password(EMAIL, "short")
+        self.users.remove(EMAIL)
+        self.assertIsNone(self.users.authenticate(self.api_key))
 
     def test_prediction_api_joins_saved_labels_without_running_builtin_pipeline(self):
         from unittest.mock import patch
@@ -137,7 +203,7 @@ class ServiceTests(ServerCase):
                 "my-rag-corpus-v1", dataset_id, predictions, pipeline_config={"version": "baseline"}
             )
             self.assertEqual(job["status"], "QUEUED")
-            self.jobs.process_one()
+            self.worker.process_one()
         done = self.client.wait(job["id"])
         self.assertEqual(done["status"], "COMPLETE")
         run = self.store.run(done["run_id"])
@@ -151,7 +217,7 @@ class ServiceTests(ServerCase):
         candidate = self.client.evaluate_predictions(
             "my-rag-corpus-v1", dataset_id, predictions, pipeline_config={"version": "candidate"}
         )
-        self.jobs.process_one()
+        self.worker.process_one()
         candidate_run = self.client.wait(candidate["id"])["run_id"]
         comparison = self.client._request("GET", f"/api/v1/compare?baseline={run['id']}&candidate={candidate_run}")
         self.assertEqual(comparison["paired_delta"]["mean"], 0)
@@ -198,12 +264,6 @@ class ServiceTests(ServerCase):
             self.client.questions(self.client.register_benchmark(unlabeled))
         self.assertEqual(self.store.jobs(), [])
 
-    def test_prediction_api_requires_session_token(self):
-        with self.assertRaises(HTTPError) as error:
-            urlopen(Request(self.base + "/api/v1/predictions", b"{}", {"Content-Type": "application/json"}), timeout=5)
-        self.assertEqual(error.exception.code, 403)
-        error.exception.close()
-
     def test_only_versioned_api_is_documented_and_served(self):
         paths = self.client._request("GET", "/openapi.json")["paths"]
         self.assertIn("/api/v1/experiments", paths)
@@ -225,8 +285,7 @@ class ServiceTests(ServerCase):
         benchmark["documents"][0]["page"] = 4
         self.assertEqual(self.client.register_benchmark(benchmark), fingerprint(benchmark))
 
-    def test_requests_are_refused_by_host_size_and_unstorable_numbers(self):
-        self.assertEqual(self.request_error("/api/v1/runs", Host="evil.example")[0], 403)
+    def test_requests_are_refused_by_size_and_unstorable_numbers(self):
         self.assertEqual(self.request_error("/api/v1/application-traces", b" " * (256 * 1024 + 1))[0], 413)
         record = {
             "case_id": "a",
@@ -283,14 +342,57 @@ class ServiceTests(ServerCase):
             self.store.enqueue({"total": i})
         with self.assertRaises(OverflowError):
             self.store.enqueue({})
-        claimed = self.store.claim_job()
-        self.assertEqual(claimed["status"], "RUNNING")
+        claimed = self.store.claim_job()["id"]
+        self.assertEqual(self.store.job(claimed)["status"], "RUNNING")
+        for _ in range(2):
+            self.store.recover_jobs()
+            self.assertEqual(self.store.job(claimed)["status"], "QUEUED")
+            self.assertEqual(self.store.claim_job()["id"], claimed)
         self.store.recover_jobs()
-        self.assertEqual(self.store.job(claimed["id"])["status"], "INTERRUPTED")
-        self.assertEqual(sum(j["status"] == "QUEUED" for j in self.store.jobs()), 7)
+        self.assertEqual(self.store.job(claimed)["status"], "FAILED")
+
+    def test_jobs_can_be_cancelled_while_running_and_retried(self):
+        from unittest.mock import patch
+
+        dataset = self.client.register_benchmark(load(EXAMPLE))
+        job = self.client.run_experiment(dataset, top_k=1)["id"]
+        report = self.store.report_progress
+
+        def cancel_midway(*args):
+            self.client.cancel_job(job)
+            report(*args)
+
+        with patch.object(self.store, "report_progress", side_effect=cancel_midway):
+            self.worker.process_one()
+        self.assertEqual(self.client.job(job)["status"], "CANCELLED")
+        self.assertEqual(self.store.runs(), [])
+        with self.assertRaisesRegex(ValueError, "already cancelled"):
+            self.client.cancel_job(job)
+        self.assertEqual(self.client.retry_job(job)["status"], "QUEUED")
+        self.worker.process_one()
+        self.assertEqual(self.client.job(job)["status"], "COMPLETE")
+        with self.assertRaisesRegex(ValueError, "retry failed or cancelled"):
+            self.client.retry_job(job)
+
+    def test_only_one_worker_runs_at_a_time(self):
+        with self.database.connect() as other:
+            other.execute("SELECT pg_advisory_lock(hashtext(current_schema() || '.worker'))")
+            worker = threading.Thread(target=self.worker.run)
+            worker.start()
+            self.addCleanup(self.worker.stop.set)
+            self.store.enqueue({"kind": "ingestion", "document_id": "missing"})
+            worker.join(1)
+            self.assertEqual(self.store.jobs()[0]["status"], "QUEUED")
+        for _ in range(100):
+            if self.store.jobs()[0]["status"] == "FAILED":
+                break
+            worker.join(0.05)
+        self.assertEqual(self.store.jobs()[0]["status"], "FAILED")
+        self.worker.stop.set()
+        worker.join()
 
     def test_application_trace_without_benchmark_and_content_is_opt_in(self):
-        tracer = ApplicationTracer("example", self.base)
+        tracer = ApplicationTracer("example", self.base, api_key=self.api_key)
         try:
             with tracer.trace("answer") as trace:
                 with trace.span("retrieval") as span:
@@ -304,7 +406,7 @@ class ServiceTests(ServerCase):
                     span.record_content("answer", "private answer")
             self.assertTrue(tracer.flush())
             self.assertEqual(tracer.delivery_stats, {"pending": 0, "dropped": 0, "failed": 0})
-            saved = self.store.application_trace(trace.id)
+            saved = self.store.application_trace(trace.id, self.user)
             self.assertEqual(self.store.runs(), [])
             self.assertEqual([s["name"] for s in saved["spans"]], ["retrieval", "nested", "generation"])
             self.assertEqual(saved["spans"][1]["parent_id"], saved["spans"][0]["id"])
@@ -317,7 +419,7 @@ class ServiceTests(ServerCase):
         finally:
             tracer.close()
 
-        tracer = ApplicationTracer("example", self.base, capture_content=True)
+        tracer = ApplicationTracer("example", self.base, api_key=self.api_key, capture_content=True)
         try:
             with tracer.trace("answer") as captured:
                 captured.record_content("question", "approved question")
@@ -328,7 +430,7 @@ class ServiceTests(ServerCase):
                 with captured.span("retrieval") as span:
                     span.record_content("context", "approved context")
             self.assertTrue(tracer.flush())
-            saved = self.store.application_trace(captured.id)
+            saved = self.store.application_trace(captured.id, self.user)
             self.assertEqual(saved["content"]["question"], "approved question")
             self.assertEqual(saved["content"]["prompt"], "approved prompt")
             self.assertEqual(saved["content"]["answer"], "approved answer")
@@ -340,7 +442,7 @@ class ServiceTests(ServerCase):
 
     def test_application_trace_records_candidates_and_model_attempts(self):
         def capture(capture_content):
-            tracer = ApplicationTracer("example", self.base, capture_content=capture_content)
+            tracer = ApplicationTracer("example", self.base, api_key=self.api_key, capture_content=capture_content)
             try:
                 with tracer.trace("answer") as trace:
                     trace.record_candidates(
@@ -359,7 +461,7 @@ class ServiceTests(ServerCase):
                         trace.record_attribute("bad_float", float("inf"))
                 self.assertTrue(tracer.flush())
                 self.assertEqual(tracer.delivery_stats["failed"], 0)
-                return self.store.application_trace(trace.id)
+                return self.store.application_trace(trace.id, self.user)
             finally:
                 tracer.close()
 
@@ -372,15 +474,61 @@ class ServiceTests(ServerCase):
         self.assertEqual(redacted["retrieval_candidates"][0]["score"], -0.5)
         self.assertNotIn("private", json.dumps(redacted))
 
+    def record_trace(self, client, question, status="OK", **attempt):
+        tracer = TraceRecorder(
+            "support-bot", lambda trace: client._request("POST", "/api/v1/application-traces", trace), True
+        )
+        try:
+            with tracer.trace("answer") as trace:
+                trace.record_content("question", question)
+                trace.record_model_attempt("m", **attempt)
+                if status == "ERROR":
+                    raise RuntimeError
+        except RuntimeError:
+            pass
+        return trace.id
+
+    def test_application_traces_are_private_to_their_owner_and_admins(self):
+        path, other = "/api/v1/application-traces", self.add_user("other@example.com")
+        mine, theirs = self.record_trace(self.client, "my question"), self.record_trace(other, "their question")
+        self.assertEqual([t["id"] for t in self.client._request("GET", path)], [mine])
+        self.assertEqual(self.client._request("GET", path + "?search=their"), [])
+        with self.assertRaises(ObservatoryAPIError) as error:
+            self.client._request("GET", f"{path}/{theirs}")
+        self.assertEqual((error.exception.status, str(error.exception)), (404, "Application trace not found"))
+        self.users.set_admin(EMAIL, True)
+        listed = {t["id"]: t["user"] for t in self.client._request("GET", path)}
+        self.assertEqual(listed, {mine: EMAIL, theirs: "other@example.com"})
+        self.assertEqual(self.client._request("GET", f"{path}/{theirs}")["id"], theirs)
+        self.users.remove("other@example.com")
+        self.assertIsNone(self.client._request("GET", f"{path}?search=their")[0]["user"])
+        self.users.set_admin(EMAIL, False)
+        self.assertEqual([t["id"] for t in self.client._request("GET", path)], [mine])
+
+    def test_application_trace_list_shows_metrics_and_filters(self):
+        path = "/api/v1/application-traces?"
+        first = self.record_trace(self.client, 'Caf\u00e9 "menu" 100%?', ttft_ms=250, input_tokens=9, output_tokens=2)
+        failed = self.record_trace(self.client, "leave days", status="ERROR")
+        summary = self.client._request("GET", path + "search=caf%C3%A9%20%22MENU%22%20100%25")
+        self.assertEqual([t["id"] for t in summary], [first])
+        self.assertEqual(
+            [summary[0][k] for k in ("model", "ttft_ms", "input_tokens", "output_tokens")], ["m", 250, 9, 2]
+        )
+        self.assertEqual(
+            [t["id"] for t in self.client._request("GET", path + "status=ERROR&search=support-bot")], [failed]
+        )
+        self.assertEqual(self.client._request("GET", path + "since=2999-01-01T00:00:00Z"), [])
+        self.assertEqual(self.request_error(path + "status=maybe")[0], 400)
+
     def test_application_trace_records_error_without_changing_exception(self):
-        tracer = ApplicationTracer("example", self.base)
+        tracer = ApplicationTracer("example", self.base, api_key=self.api_key)
         try:
             with self.assertRaisesRegex(RuntimeError, "private failure"):
                 with tracer.trace("answer") as trace:
                     with trace.span("generation"):
                         raise RuntimeError("private failure")
             self.assertTrue(tracer.flush())
-            saved = self.store.application_trace(trace.id)
+            saved = self.store.application_trace(trace.id, self.user)
             self.assertEqual(saved["status"], "ERROR")
             self.assertEqual(saved["spans"][0]["error_type"], "RuntimeError")
             self.assertNotIn("private failure", json.dumps(saved))
@@ -388,25 +536,18 @@ class ServiceTests(ServerCase):
             tracer.close()
 
     def test_application_trace_collector_rejects_bad_requests(self):
-        with self.assertRaises(HTTPError) as error:
-            urlopen(
-                Request(self.base + "/api/v1/application-traces", b"{}", {"Content-Type": "application/json"}),
-                timeout=5,
-            )
-        self.assertEqual(error.exception.code, 403)
-        error.exception.close()
         with self.assertRaises(ValueError):
             self.client._request("POST", "/api/v1/application-traces", {"question": "not a trace"})
         with self.assertRaises(ObservatoryAPIError) as bad_get:
             self.client._request("GET", "/api/v1/application-traces/" + "a" * 32)
         self.assertEqual(bad_get.exception.status, 404)
-        self.assertEqual(self.store.application_traces(), [])
+        self.assertEqual(self.store.application_traces(self.user), [])
 
     def test_application_trace_delivery_failure_does_not_break_application(self):
         from unittest.mock import patch
         from urllib.error import URLError
 
-        tracer = ApplicationTracer("example", self.base)
+        tracer = ApplicationTracer("example", self.base, api_key=self.api_key)
         try:
             with patch.object(tracer, "_send", side_effect=URLError("private detail")):
                 with self.assertLogs("observatory.tracing", level="WARNING") as logs:
@@ -420,9 +561,8 @@ class ServiceTests(ServerCase):
         finally:
             tracer.close()
 
-    def test_application_trace_refreshes_stale_token_and_truncates(self):
-        tracer = ApplicationTracer("example", self.base)
-        tracer._token = "stale"
+    def test_application_trace_truncates_excess_spans(self):
+        tracer = ApplicationTracer("example", self.base, api_key=self.api_key)
         try:
             with self.assertLogs("observatory.tracing", level="WARNING"):
                 with tracer.trace("answer") as trace:
@@ -431,7 +571,7 @@ class ServiceTests(ServerCase):
                             span.record_count(1)
             self.assertTrue(tracer.flush())
             self.assertEqual(tracer.delivery_stats["failed"], 0)
-            saved = self.store.application_trace(trace.id)
+            saved = self.store.application_trace(trace.id, self.user)
             self.assertTrue(saved["truncated"])
             self.assertEqual(len(saved["spans"]), 100)
         finally:
@@ -445,16 +585,17 @@ class ServiceTests(ServerCase):
         from examples.trace_application import main
 
         output = io.StringIO()
-        with patch.object(sys, "argv", ["example", "--url", self.base]), redirect_stdout(output):
+        environment = patch.dict("os.environ", {"OBSERVATORY_API_KEY": self.api_key})
+        with patch.object(sys, "argv", ["example", "--url", self.base]), environment, redirect_stdout(output):
             main()
         self.assertIn("Trace delivered", output.getvalue())
         self.assertEqual(self.store.runs(), [])
-        self.assertEqual(self.store.application_traces()[0]["project"], "example-app")
+        self.assertEqual(self.store.application_traces(self.user)[0]["project"], "example-app")
 
     def test_application_tracing_does_not_query_model_capabilities(self):
         from unittest.mock import patch
 
-        tracer = ApplicationTracer("example", self.base)
+        tracer = ApplicationTracer("example", self.base, api_key=self.api_key)
         try:
             with patch("observatory.api.routes.capabilities", side_effect=AssertionError("unexpected provider probe")):
                 with tracer.trace("answer"):
@@ -468,7 +609,7 @@ class ServiceTests(ServerCase):
         from unittest.mock import patch
 
         started, release = threading.Event(), threading.Event()
-        tracer = ApplicationTracer("example", self.base, capture_content=True, queue_size=1)
+        tracer = ApplicationTracer("example", self.base, api_key=self.api_key, capture_content=True, queue_size=1)
 
         def wait_for_release(_):
             started.set()

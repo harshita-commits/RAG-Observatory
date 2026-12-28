@@ -6,7 +6,7 @@ from ..evaluation.benchmark import load, validate
 from ..evaluation.external import benchmark_cases
 from ..limits import MAX_CHUNKS, MAX_DATASET_CASES, MAX_FILES
 from ..rag.documents import chunks_from_files
-from ..storage.sqlite import ROOT
+from ..storage.database import ROOT
 
 
 def seed_benchmarks(store):

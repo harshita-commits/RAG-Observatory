@@ -1,10 +1,9 @@
 import hashlib
 import io
-import os
 import re
 import tempfile
+import time
 import unittest
-import uuid
 import zlib
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,20 +17,8 @@ from observatory.rag import vision
 from observatory.rag.chunking import Element, make_chunks, split_text
 from observatory.rag.extraction import extract_elements
 from observatory.rag.references import find_references, reference_boost
-from observatory.storage.documents import LOCAL_DSN, DocumentStore
+from observatory.storage.database import Database
 from tests.support import ServerCase
-
-DSN = os.environ.get("DATABASE_URL", LOCAL_DSN)
-
-
-def postgres_available():
-    try:
-        import psycopg
-
-        psycopg.connect(DSN, connect_timeout=2).close()
-        return True
-    except Exception:
-        return False
 
 
 def fake_embed(texts, _):
@@ -226,43 +213,24 @@ class ModelClientTests(unittest.TestCase):
         self.assertNotIn("private", str(error.exception))
 
 
-class DatabaseDownTests(ServerCase):
-    documents = DocumentStore("postgresql://nobody@127.0.0.1:1/none", "unused")
+class DatabaseDownTests(unittest.TestCase):
+    def test_connection_failure_is_reported_without_credentials(self):
+        with (
+            self.assertRaises(UnavailableError) as error,
+            Database("postgresql://me:secret@127.0.0.1:1/none").connect(),
+        ):
+            pass
+        self.assertNotIn("secret", str(error.exception))
 
-    def test_only_document_chat_is_unavailable(self):
-        with self.assertRaises(ObservatoryAPIError) as error:
-            self.client.collections()
-        self.assertEqual(error.exception.status, 503)
-        self.assertEqual(self.client.runs(), [])
 
-
-@unittest.skipUnless(postgres_available(), "PostgreSQL with pgvector is not running")
 class DocumentChatTests(ServerCase):
     def setUp(self):
-        import psycopg
-
-        schema = f"test_{uuid.uuid4().hex}"
-        with psycopg.connect(DSN, autocommit=True) as db:
-            db.execute("CREATE EXTENSION IF NOT EXISTS vector")
-            db.execute(f"CREATE SCHEMA {schema}")
-        self.addCleanup(self.drop_schema, schema)
-        files = tempfile.TemporaryDirectory()
-        self.addCleanup(files.cleanup)
-        separator = "&" if "?" in DSN else "?"
-        self.documents = DocumentStore(f"{DSN}{separator}options=-csearch_path%3D{schema}%2Cpublic", files.name)
         super().setUp()
         for target in ("observatory.services.ingestion.embed", "observatory.services.chat.embed"):
             replacement = patch(target, side_effect=fake_embed)
             replacement.start()
             self.addCleanup(replacement.stop)
         self.collection = self.client.create_collection("Policies")
-
-    @staticmethod
-    def drop_schema(schema):
-        import psycopg
-
-        with psycopg.connect(DSN, autocommit=True) as db:
-            db.execute(f"DROP SCHEMA {schema} CASCADE")
 
     def upload(self, name="leave policy.csv", content=b"Policy,Days\nAnnual leave,24\n", vision=False):
         path = Path(self.tmp.name) / name
@@ -287,7 +255,7 @@ class DocumentChatTests(ServerCase):
             patch.object(vision, "describe", return_value="Figure 9: Sensor A sends measurements to controller B."),
         ):
             document = self.upload("diagram.pdf", content, vision=True)
-            self.jobs.process_one()
+            self.worker.process_one()
         stored = self.client.document(document["id"])
         self.assertEqual(stored["sha256"], hashlib.sha256(content).hexdigest())
         self.assertTrue(stored["vision"])
@@ -325,7 +293,7 @@ class DocumentChatTests(ServerCase):
         ]
         for number, text in enumerate(texts):
             self.upload(f"part{number}.txt", text.encode())
-            self.jobs.process_one()
+            self.worker.process_one()
 
         def top(question, limit):
             vector = fake_embed([question], "query")[0]
@@ -345,9 +313,9 @@ class DocumentChatTests(ServerCase):
             + "and a final latch. 2. The device of claim 1 with a screen."
         )
         document = self.upload("patent.txt", body.encode())
-        self.jobs.process_one()
+        self.worker.process_one()
         self.upload("other.txt", b"The patent claims are discussed in this document.")
-        self.jobs.process_one()
+        self.worker.process_one()
         with self.documents.connect() as db:
             later = [
                 row["id"]
@@ -388,14 +356,17 @@ class DocumentChatTests(ServerCase):
         self.upload("pets.txt", b"Dogs are welcome on Fridays.")
         document = self.upload()
         self.assertEqual(document["status"], "QUEUED")
-        self.jobs.process_one(), self.jobs.process_one()
+        self.worker.process_one(), self.worker.process_one()
         self.assertEqual(self.client.job(document["job_id"])["status"], "COMPLETE")
         self.assertEqual({d["status"] for d in self.client.documents(self.collection)}, {"READY"})
 
         def reply(messages, usage):
             usage.update(provider="ollama", model="m", input_tokens=5, output_tokens=2)
             self.assertIn("Annual leave", messages[-1]["content"])
-            yield from ("24 days ", "[1] [9]")
+            time.sleep(0.05)
+            yield "24 days "
+            time.sleep(0.05)
+            yield "[1] [9]"
 
         streamed = []
         with patch("observatory.services.chat.stream_chat", side_effect=reply):
@@ -403,13 +374,16 @@ class DocumentChatTests(ServerCase):
         self.assertEqual(streamed, ["24 days ", "[1] [9]"])
         self.assertEqual(result["cited"], [1])
         self.assertEqual(result["sources"][0]["citation"], "leave policy.csv | table rows 1-1")
-        trace = self.store.application_trace(result["trace_id"])
+        trace = self.store.application_trace(result["trace_id"], self.user)
         self.assertEqual(trace["content"]["answer"], "24 days [1] [9]")
         self.assertEqual(trace["model_attempts"][0]["input_tokens"], 5)
+        [attempt] = trace["model_attempts"]
+        self.assertGreaterEqual(attempt["ttft_ms"], 50)
+        self.assertLess(attempt["ttft_ms"], attempt["latency_ms"])
 
     def test_follow_ups_search_with_the_previous_question(self):
         self.upload()
-        self.jobs.process_one()
+        self.worker.process_one()
         history = [{"role": "user", "content": "annual leave?"}, {"role": "assistant", "content": "24 days"}]
         with (
             patch("observatory.services.chat.embed", side_effect=fake_embed) as embed,
@@ -424,7 +398,7 @@ class DocumentChatTests(ServerCase):
         with self.assertRaisesRegex(ValueError, "no ready documents"):
             self.client.ask(self.collection, "leave?")
         self.upload()
-        self.jobs.process_one()
+        self.worker.process_one()
 
         def broken(*_):
             yield "24"
@@ -433,11 +407,11 @@ class DocumentChatTests(ServerCase):
         with patch("observatory.services.chat.stream_chat", side_effect=broken):
             with self.assertRaisesRegex(RuntimeError, "^The answer could not be completed$"):
                 self.client.ask(self.collection, "leave?")
-        self.assertEqual(self.store.application_traces()[0]["status"], "ERROR")
+        self.assertEqual(self.store.application_traces(self.user)[0]["status"], "ERROR")
 
     def test_duplicates_failures_and_deletion(self):
         broken = self.upload("broken.pdf", b"not a pdf")
-        self.jobs.process_one()
+        self.worker.process_one()
         self.assertEqual(self.client.job(broken["job_id"])["status"], "FAILED")
         self.assertIn("while reading the file", self.client.document(broken["id"])["error"])
         retried = self.upload("broken.pdf", b"not a pdf")
@@ -456,6 +430,27 @@ class DocumentChatTests(ServerCase):
         self.client.delete_collection(self.collection)
         self.assertFalse(self.documents.path(document).exists())
         self.assertEqual(self.client.collections(), [])
+
+    def test_cancelled_ingestion_can_be_retried_or_replaced(self):
+        document = self.upload()
+        self.client.cancel_job(document["job_id"])
+        self.assertEqual(self.client.document(document["id"])["status"], "FAILED")
+        self.client.retry_job(document["job_id"])
+        self.worker.process_one()
+        ready = self.client.document(document["id"])
+        self.assertEqual((ready["status"], ready["error"], ready["chunks"]), ("READY", None, 1))
+
+    def test_an_interrupted_ingestion_restarts_without_duplicate_chunks(self):
+        document = self.upload()
+        with (
+            patch.object(self.store, "finish_job", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.worker.process_one()
+        self.store.recover_jobs()
+        self.worker.process_one()
+        self.assertEqual(self.client.job(document["job_id"])["status"], "COMPLETE")
+        self.assertEqual(self.client.document(document["id"])["chunks"], 1)
 
     def test_a_full_queue_leaves_no_document_behind(self):
         for _ in range(8):

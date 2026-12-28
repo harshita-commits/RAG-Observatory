@@ -1,24 +1,27 @@
-"""FastAPI application: versioned API, dashboard files and the background worker."""
+"""FastAPI application: versioned API and dashboard files."""
 
 import os
-import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
 from ..errors import ConflictError, NotFoundError, QueueFullError, UnavailableError
+from ..limits import REQUESTS_PER_MINUTE, SIGN_IN_ATTEMPTS_PER_5_MINUTES
 from ..services.datasets import seed_benchmarks
-from ..storage.documents import LOCAL_DSN, DocumentStore
-from ..worker.jobs import Jobs
+from ..storage.documents import DocumentStore
+from ..storage.results import Store
+from ..storage.users import Users
+from .account_routes import public
+from .account_routes import router as account_router
 from .document_routes import router as document_router
 from .routes import router
-from .security import rejection
+from .security import RateLimiter, rejection, require_user
 
 STATIC = Path(__file__).resolve().parents[1] / "static"
 CONTENT_SECURITY_POLICY = (
@@ -91,34 +94,33 @@ def add_request_guard(app):
         return response
 
 
-def create_app(store, start_worker=True, documents=None):
-    documents = documents or DocumentStore(os.environ.get("DATABASE_URL", LOCAL_DSN), store.path.parent / "documents")
-    jobs = Jobs(store, documents)
+def create_app(database, files):
+    store = Store(database)
 
     @asynccontextmanager
     async def lifespan(_):
         seed_benchmarks(store)
-        if start_worker:
-            jobs.start()
         yield
-        jobs.close()
 
     app = FastAPI(
         title="RAG Observatory",
         version="1",
-        description="Send the `token` from `/api/v1/session` as `X-Observatory-Token` on write requests.",
+        description="Sign in on the dashboard to try requests here, or send an API key as a bearer token.",
         lifespan=lifespan,
         redoc_url=None,
     )
-    app.state.store, app.state.documents, app.state.jobs = store, documents, jobs
-    app.state.token = secrets.token_urlsafe(32)
+    app.state.store, app.state.documents, app.state.users = store, DocumentStore(database, files), Users(database)
+    app.state.sign_in_limiter = RateLimiter(SIGN_IN_ATTEMPTS_PER_5_MINUTES, 300)
+    app.state.sign_up_limiter = RateLimiter(SIGN_IN_ATTEMPTS_PER_5_MINUTES, 300)
+    app.state.request_limiter = RateLimiter(REQUESTS_PER_MINUTE, 60)
     add_error_handlers(app)
     add_request_guard(app)
-    app.include_router(router, prefix="/api/v1")
-    app.include_router(document_router, prefix="/api/v1")
+    app.include_router(public, prefix="/api/v1")
+    for protected in (router, document_router, account_router):
+        app.include_router(protected, prefix="/api/v1", dependencies=[Depends(require_user)])
     app.mount("/", StaticFiles(directory=STATIC, html=True))
     return app
 
 
-def serve(store, port=8000):
-    uvicorn.run(create_app(store), host=os.environ.get("OBSERVATORY_BIND_HOST", "127.0.0.1"), port=port)
+def serve(database, files, port=8000):
+    uvicorn.run(create_app(database, files), host=os.environ.get("OBSERVATORY_BIND_HOST", "127.0.0.1"), port=port)

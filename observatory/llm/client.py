@@ -41,7 +41,9 @@ def embed(texts, purpose):
             if config["provider"] == "ollama":
                 if "nomic" in model:
                     batch = [f"search_{purpose}: {text}" for text in batch]
-                reply = ollama_request("/api/embed", {"model": model, "input": batch, "truncate": True})
+                # On the CPU, so embedding never pushes the chat model out of graphics memory.
+                request = {"model": model, "input": batch, "truncate": True, "options": {"num_gpu": 0}}
+                reply = ollama_request("/api/embed", request)
                 vectors += reply["embeddings"]
             else:
                 reply = openai_client().embeddings.create(model=model, input=batch, dimensions=EMBEDDING_DIMENSIONS)

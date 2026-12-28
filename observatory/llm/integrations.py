@@ -105,7 +105,7 @@ class RagasJudge:
                 client_kwargs={"timeout": timeout},
             )
             embedding_model = OllamaEmbeddings(
-                model=config["embedding_model"], base_url=base, client_kwargs={"timeout": timeout}
+                model=config["embedding_model"], base_url=base, num_gpu=0, client_kwargs={"timeout": timeout}
             )
         else:
             from langchain_openai import ChatOpenAI, OpenAIEmbeddings

@@ -8,7 +8,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import Request
 
-from ._http import fetch_session_token, no_proxy_opener
+from ._http import authorization, no_proxy_opener
 
 
 class ObservatoryAPIError(ValueError):
@@ -20,38 +20,16 @@ class ObservatoryAPIError(ValueError):
 
 
 class ObservatoryClient:
-    def __init__(self, base_url="http://127.0.0.1:8000"):
+    def __init__(self, base_url="http://127.0.0.1:8000", api_key=None):
         self.base_url = base_url.rstrip("/")
-        self._token = None
+        self._headers = authorization(api_key)
         self._opener = no_proxy_opener()
 
-    @property
-    def token(self):
-        if not self._token:
-            self._token = fetch_session_token(self._opener, self.base_url, timeout=10)
-        return self._token
-
-    @token.setter
-    def token(self, value):
-        self._token = value
-
-    def _open_once(self, method, path, body, content_type):
-        headers = {"Content-Type": content_type}
-        if method != "GET":
-            headers["X-Observatory-Token"] = self.token
-        return self._opener.open(Request(self.base_url + path, body, headers, method=method), timeout=600)
-
     def _open(self, method, path, body=None, content_type="application/json"):
+        headers = {**self._headers, "Content-Type": content_type}
         try:
-            return self._open_once(method, path, body, content_type)
+            return self._opener.open(Request(self.base_url + path, body, headers, method=method), timeout=600)
         except HTTPError as exc:
-            if exc.code == 403 and method != "GET" and self._token is not None:
-                exc.close()
-                self._token = None
-                try:
-                    return self._open_once(method, path, body, content_type)
-                except HTTPError as retry_exc:
-                    exc = retry_exc
             try:
                 message = json.load(exc).get("error", str(exc))
             except ValueError:
@@ -169,6 +147,12 @@ class ObservatoryClient:
 
     def job(self, job_id):
         return self._request("GET", "/api/v1/jobs/" + job_id)
+
+    def cancel_job(self, job_id):
+        return self._request("POST", f"/api/v1/jobs/{quote(job_id, safe='')}/cancel")
+
+    def retry_job(self, job_id):
+        return self._request("POST", f"/api/v1/jobs/{quote(job_id, safe='')}/retry")
 
     def questions(self, dataset_id, split="test"):
         """Return case IDs and questions only, without references or evidence labels."""

@@ -127,6 +127,27 @@ class ChatRequest(RequestModel):
     top_k: int = Field(default=5, ge=1, le=20)
 
 
+class SignInRequest(RequestModel):
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=1000)
+
+
+class ApiKeyRequest(RequestModel):
+    name: str = Field(min_length=1, max_length=120, pattern=r"\S")
+
+
+class ApiKey(BaseModel):
+    id: str
+    name: str
+    created_at: datetime
+
+
+class NewApiKey(BaseModel):
+    id: str
+    name: str
+    key: str
+
+
 class ErrorDetail(BaseModel):
     field: str
     message: str
@@ -166,13 +187,13 @@ class DatasetQuestions(BaseModel):
 
 class Job(BaseModel):
     id: str
-    status: Literal["QUEUED", "RUNNING", "COMPLETE", "FAILED", "INTERRUPTED"]
-    created_at: str
+    status: Literal["QUEUED", "RUNNING", "COMPLETE", "FAILED", "CANCELLED"]
+    created_at: datetime
     progress: int
     total: int
     run_id: str | None
     error: str | None
-    gates: dict[str, Any] | None = None
+    gates: dict[str, Any] | None
 
 
 class Collection(BaseModel):
@@ -206,6 +227,12 @@ class ApplicationTraceSummary(BaseModel):
     id: str
     project: str
     name: str
-    started_at: str
+    started_at: datetime
     duration_ms: float
     status: Literal["OK", "ERROR"]
+    user: str | None
+    question: str | None
+    model: str | None
+    ttft_ms: float | None
+    input_tokens: int | None
+    output_tokens: int | None

@@ -1,10 +1,8 @@
 import json
 import math
-import tempfile
 import types
 import unittest
 from contextlib import contextmanager
-from pathlib import Path
 from unittest.mock import patch
 
 from observatory.evaluation.dataset import cases, corpus
@@ -13,7 +11,7 @@ from observatory.evaluation.statistics import interval, paired_delta, psi, retri
 from observatory.evaluation.telemetry import Trace, redact
 from observatory.llm.integrations import RagasJudge, generate
 from observatory.rag.retrieval import Retriever, extract_answer
-from observatory.storage.sqlite import Store
+from tests.support import DatabaseCase
 
 
 class NumericalTests(unittest.TestCase):
@@ -116,15 +114,8 @@ class TelemetryTests(unittest.TestCase):
         self.assertEqual(remote.depths, [0, 1])
 
 
-class PipelineTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.store = Store(Path(self.tmp.name) / "experiments.sqlite")
-
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    def test_offline_run_persists_reports_metrics_and_complete_trace_trees(self):
+class PipelineTests(DatabaseCase):
+    def test_offline_run_persists_metrics_and_complete_trace_trees(self):
         run = run_experiment(self.store, "bm25", 3)
         self.assertEqual(run["status"], "COMPLETE")
         records = self.store.traces(run["id"])
@@ -144,8 +135,7 @@ class PipelineTests(unittest.TestCase):
             self.assertIn("prompt", record["content"])
             self.assertEqual(record["request_metadata"]["case_id"], record["case_id"])
             self.assertEqual(self.store.trace(record["trace_id"]), record)
-        report = Path(self.tmp.name) / "reports" / f"{run['id']}.json"
-        self.assertEqual(json.loads(report.read_text())["run"]["id"], run["id"])
+        self.assertEqual(self.store.run(run["id"]), run)
         delta = compare(self.store, run["id"], run["id"])["paired_delta"]
         self.assertEqual(delta["mean"], 0)
         self.assertEqual(delta["n"], 11)

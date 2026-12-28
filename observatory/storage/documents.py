@@ -1,50 +1,12 @@
 """Collections, documents and their embedded chunks in PostgreSQL with pgvector."""
 
-import threading
 import uuid
-from contextlib import contextmanager
 from pathlib import Path
 
-from ..errors import ConflictError, NotFoundError, UnavailableError
-from ..llm.client import EMBEDDING_DIMENSIONS
+from ..errors import ConflictError, NotFoundError
 from ..rag.references import STATEMENT_BOOST, mention_pattern, reference_boost, states_claim
 
-LOCAL_DSN = "postgresql://rag_observatory:rag_observatory@127.0.0.1:5433/rag_observatory"
 REFERENCE_CANDIDATES = 200
-# Search is exact within one collection. An approximate index would filter by
-# collection after searching, which can return too few chunks.
-SCHEMA = f"""
-CREATE EXTENSION IF NOT EXISTS vector;
-CREATE TABLE IF NOT EXISTS collections (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE TABLE IF NOT EXISTS documents (
-    id TEXT PRIMARY KEY,
-    collection_id TEXT NOT NULL REFERENCES collections ON DELETE CASCADE,
-    name TEXT NOT NULL,
-    sha256 TEXT NOT NULL,
-    vision BOOLEAN NOT NULL,
-    status TEXT NOT NULL DEFAULT 'QUEUED',
-    error TEXT,
-    job_id TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (collection_id, sha256)
-);
-CREATE TABLE IF NOT EXISTS chunks (
-    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    document_id TEXT NOT NULL REFERENCES documents ON DELETE CASCADE,
-    kind TEXT NOT NULL,
-    citation TEXT NOT NULL,
-    text TEXT NOT NULL,
-    embedding_model TEXT NOT NULL,
-    embedding vector({EMBEDDING_DIMENSIONS}) NOT NULL
-);
-CREATE INDEX IF NOT EXISTS chunks_document ON chunks (document_id);
-UPDATE documents SET status = 'FAILED', error = 'The server stopped during ingestion; upload the file again'
-WHERE status = 'PROCESSING';
-"""
 DOCUMENT = """
 SELECT d.id, d.collection_id, d.name, d.sha256, d.vision, d.status, d.error, d.job_id, d.created_at,
        (SELECT count(*) FROM chunks WHERE document_id = d.id) AS chunks
@@ -53,32 +15,9 @@ FROM documents d
 
 
 class DocumentStore:
-    """Connects on first use, so the rest of the application runs without PostgreSQL."""
-
-    def __init__(self, dsn, files):
-        self.dsn = dsn
+    def __init__(self, database, files):
+        self.connect = database.connect
         self.files = Path(files)
-        self._ready = False
-        self._lock = threading.Lock()
-
-    @contextmanager
-    def connect(self):
-        import psycopg
-        from psycopg.rows import dict_row
-
-        try:
-            connection = psycopg.connect(self.dsn, row_factory=dict_row, connect_timeout=5)
-        except psycopg.OperationalError as exc:
-            raise UnavailableError(
-                "The document database is unavailable; start PostgreSQL and check DATABASE_URL"
-            ) from exc
-        with connection:
-            with self._lock:
-                if not self._ready:
-                    connection.execute(SCHEMA)
-                    connection.commit()
-                    self._ready = True
-            yield connection
 
     def path(self, document):
         return self.files / (document["id"] + Path(document["name"]).suffix.lower())
@@ -184,6 +123,8 @@ class DocumentStore:
             for chunk, vector in zip(chunks, vectors, strict=True)
         ]
         with self.connect() as db:
+            # A retried job may have stored chunks before it was interrupted.
+            db.execute("DELETE FROM chunks WHERE document_id = %s", (document_id,))
             with db.cursor() as cursor:
                 cursor.executemany(
                     "INSERT INTO chunks (document_id, kind, citation, text, embedding_model, embedding) "
@@ -193,7 +134,11 @@ class DocumentStore:
             db.execute("UPDATE documents SET status = 'READY' WHERE id = %s", (document_id,))
 
     def search(self, collection_id, vector, model, limit, references=frozenset()):
-        """Return the closest chunks; those naming a requested figure, table or claim rank first."""
+        """Return the closest chunks; those naming a requested figure, table or claim rank first.
+
+        Search is exact within one collection. An approximate index would filter by
+        collection after searching, which can return too few chunks.
+        """
         select = (
             "SELECT c.id, c.document_id, d.name AS source, c.kind, c.citation, c.text, "
             "1 - (c.embedding <=> %s::vector) AS score "

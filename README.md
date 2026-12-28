@@ -6,7 +6,7 @@ The project measures which configuration works on a labeled question set and hel
 
 ## Run the complete stack with Docker (local Llama)
 
-Requirements: Docker Desktop running Linux containers, Docker Compose, internet for the first image/model downloads, and enough disk/RAM for the model. `docker/compose.yaml` enables NVIDIA GPU passthrough (`driver: nvidia`) for the `ollama` service (`OLLAMA_MAX_LOADED_MODELS=1` and `LLAMA_ARG_FIT_TARGET=1150` tuned for 4 GB VRAM GPUs); remove the `deploy.resources.reservations.devices` block in `docker/compose.yaml` on CPU-only machines.
+Requirements: Docker Desktop running Linux containers, Docker Compose, internet for the first image/model downloads, and enough disk/RAM for the model. `docker/compose.yaml` enables NVIDIA GPU passthrough (`driver: nvidia`) for the `ollama` service (`LLAMA_ARG_FIT_TARGET=1150` is tuned for 4 GB VRAM GPUs; the chat model stays loaded for an hour after use, set by `OLLAMA_KEEP_ALIVE`); remove the `deploy.resources.reservations.devices` block in `docker/compose.yaml` on CPU-only machines.
 
 Run these commands **from the `rag-observatory` directory**. Stop native dashboard/MLflow/Ollama processes occupying ports 8000/5000/11434 first.
 
@@ -36,11 +36,11 @@ flowchart LR
     API --> Retrieval[BM25 / TF-IDF / RRF evidence retrieval]
     Retrieval --> Llama[Ollama: Llama answer]
     Llama --> Judge[RAGAS: Llama judge + local embeddings]
-    Judge --> Results[SQLite reports and traces]
+    Judge --> Results[PostgreSQL runs and traces]
     API --> MLflow[MLflow on localhost:5000]
 ```
 
-The application image is **`rag-observatory:local`**, built from `docker/Dockerfile`. Compose runs four services: dashboard, MLflow, Ollama and PostgreSQL (document chat, port 5433). The app and MLflow run as a non-root user. All ports are published only on `127.0.0.1`: a host notebook can use Ollama at `http://127.0.0.1:11434`, while containers use `http://ollama:11434` on the Compose network. This remains a single-user development workbench with one worker; containers do not make it a distributed service or add authentication.
+The application image is **`rag-observatory:local`**, built from `docker/Dockerfile`. Compose runs five services: dashboard, worker, MLflow, Ollama and PostgreSQL (port 5433). The app and MLflow run as a non-root user. All ports are published only on `127.0.0.1`: a host notebook can use Ollama at `http://127.0.0.1:11434`, while containers use `http://ollama:11434` on the Compose network. One worker runs uploads and experiments in the background.
 
 Four named volumes persist Observatory runs/uploads, MLflow metadata/artifacts, document chunks and Ollama model weights. They are separate from the existing native `artifacts/` folder, which remains untouched. Upload documents again in the Docker dashboard if needed. The build context excludes native artifacts, credentials and the virtual environment; private uploaded documents are not baked into the image.
 
@@ -57,6 +57,20 @@ Useful commands:
 Do not add `down -v` unless you intend to delete the persisted data and model weights. Back up both metadata and artifacts before migration. To change model size, set `GENERATOR_MODEL` and/or `JUDGE_MODEL` in your shell (or a Compose `.env`), pull those model tags, and recreate the dashboard with `up -d`. Model downloads are separate from the application image. Llama is an **open-weight model under Meta's license**; review the [model information](https://ollama.com/library/llama3.2) for intended use. Ollama's [official Docker guide](https://docs.ollama.com/docker) covers GPU configuration.
 
 Using the same small model for answers and judging is a convenient demonstration with correlated failure risks. For credible research, compare to human labels and a stronger, separately chosen judge; evaluate agreement and failure slices before treating scores as reliable. Local inference avoids hosted API charges but still consumes compute. Token usage comes from Ollama's actual prompt/output counters; cost remains **unpriced** unless you explicitly configure rates, and does not measure electricity or hardware cost. Built-in experiments use lexical retrieval; document chat uses the embedding model for vector search.
+
+## Sign in and create an API key
+
+Open [the dashboard](http://127.0.0.1:8000), select **Create an account**, and sign up with an email and a password of at least 12 characters. Then sign in. Sign out first to create another account.
+
+Anyone who can reach the dashboard can create an account. Email addresses are not verified; do not expose this service to untrusted users. Collections, datasets, experiments and jobs are shared between accounts.
+
+An administrator can also create a user from the command line:
+
+```powershell
+.\docker\docker.ps1 exec dashboard python -m observatory user you@example.com
+```
+
+The same command resets a password, and `--remove` deletes a user with their sessions and API keys. Application traces, including document chats, are private to the user or API key owner who made them; `--admin` lets a user see everyone's, and `--no-admin` undoes it. Collections, datasets, experiments and jobs are shared by everyone with an account. Programs and notebooks need an API key: choose **Create API key** in the dashboard and set it as `OBSERVATORY_API_KEY`. List or revoke keys at `/docs`.
 
 ## Chat with your documents
 
@@ -78,7 +92,7 @@ Scanned two-column pages are read one column at a time. Recognized patent claims
 
 `client.document_chunks(document_id, limit=100, offset=0)` (GET `/api/v1/documents/{document_id}/chunks`) returns the stored chunks in order, so you can check whether text, tables and image descriptions were extracted; `limit` is capped at 200. Changes to extraction code or models do not update stored chunks: upload the document to a new collection, or delete the original document and upload it again.
 
-Collections live in PostgreSQL with pgvector. Outside Docker, set `DATABASE_URL`; without a database, everything except document chat still works. PDF reading uses PyMuPDF, which is licensed under the AGPL or a commercial licence.
+Collections live in PostgreSQL with pgvector. Outside Docker, set `DATABASE_URL`. PDF reading uses PyMuPDF, which is licensed under the AGPL or a commercial licence.
 
 ## Verified local setup
 
@@ -98,7 +112,7 @@ Supported version ranges are in [requirements.txt](requirements.txt), grouped by
 
 ## Start MLflow and the dashboard
 
-Python 3.11+ is required. Offline experiments and the SDK need only the standard library; the dashboard and API also need the server packages in `requirements.txt`.
+Python 3.11+ is required. The SDK needs only the standard library; everything else needs `requirements.txt` and a running PostgreSQL (`.\docker\docker.ps1 up -d postgres`).
 
 The integrations are already installed in this workspace. Start the services in **two separate PowerShell terminals**. If a service is already listening on its port, use the existing service or stop it before starting another instance.
 
@@ -118,7 +132,7 @@ cd rag-observatory
 
 Open [RAG Observatory](http://127.0.0.1:8000), then choose **Run experiments**. The built-in SaaS and leave-policy benchmarks are registered automatically. You do not need to run a CLI experiment first.
 
-The launcher uses `.venv\Scripts\python.exe`, so it sees the project's installed RAGAS, MLflow and document parsers. It accepts `-Port 8001` for a different port. For a minimal setup, run `python -m pip install -e ".[server]"` and then `python -m observatory serve --port 8000`. Interactive API documentation is at `/docs` (its page assets load from a public CDN); the schema is at `/openapi.json`.
+The launcher uses `.venv\Scripts\python.exe`, so it sees the project's installed RAGAS, MLflow and document parsers. It accepts `-Port 8001` for a different port. For a minimal setup, run `python -m pip install -e ".[server]"`, then `python -m observatory serve --port 8000` and, in another terminal, `python -m observatory worker`. Interactive API documentation is at `/docs` (its page assets load from a public CDN); the schema is at `/openapi.json`.
 
 | Service | Default address | Purpose |
 | --- | --- | --- |
@@ -133,11 +147,14 @@ The launch scripts use the project environment and UTF-8 mode. Environment activ
 
 # Terminal 2
 .\.venv\Scripts\python.exe -X utf8 -m observatory serve --port 8000
+
+# Terminal 3
+.\.venv\Scripts\python.exe -X utf8 -m observatory worker
 ```
 
 For a first check without an API key: select **Example leave policy**, use **BM25**, **top-k 1**, **dev**, **Offline extractive baseline**, enable **MLflow tracking**, and click **Run experiment**. Its completed result appears in Observatory; its tracking data appears under the `rag-observatory` MLflow experiment. Inspect **Traces** for the span tree. Standard experiment Runs are also available through MLflow's model-training view; this project does not submit MLflow-native GenAI evaluation jobs.
 
-To stop a service, press `Ctrl+C` in its terminal. Let active experiments finish before restarting. After a dashboard restart, save/download any unsaved benchmark draft before refreshing the browser, and initialize a new SDK client to obtain the new local session token.
+To stop a service, press `Ctrl+C` in its terminal. Jobs interrupted by a restart start again automatically. Save any unsaved benchmark draft before refreshing the browser.
 
 ## Trace an existing Python application
 
@@ -167,7 +184,7 @@ finally:
 
 Only the stages you instrument are visible. By default, no question, context, prompt or answer text is captured. For approved data only, initialize with `capture_content=True` and explicitly call `span.record_content("question"|"context"|"prompt"|"answer", text)`. The example's `--capture-content` option demonstrates this with synthetic data. This opt-in stores the supplied text locally; it does not guarantee PII or secret removal. Project and stage names are always stored, so keep sensitive data out of them.
 
-The SDK uses a bounded background queue; failures and dropped traces are logged and counted in `delivery_stats` and do not prevent an application answer. `flush(timeout=5)` and `close(timeout=5)` return whether pending deliveries finished, not whether they succeeded; check `delivery_stats` for failures. Delivery is best effort, not durable: process termination or collector outages can lose traces. The default queue holds 128 traces; each trace is limited to 100 spans and 256 KiB. Tracing is local-only, and the dashboard's session token is not user authentication. See [integration details](docs/INTEGRATION.md#application-tracing) for the HTTP contract and limitations.
+The SDK uses a bounded background queue; failures and dropped traces are logged and counted in `delivery_stats` and do not prevent an application answer. `flush(timeout=5)` and `close(timeout=5)` return whether pending deliveries finished, not whether they succeeded; check `delivery_stats` for failures. Delivery is best effort, not durable: process termination or collector outages can lose traces. The default queue holds 128 traces; each trace is limited to 100 spans and 256 KiB. Tracing is local-only and needs an API key. See [integration details](docs/INTEGRATION.md#application-tracing) for the HTTP contract and limitations.
 
 Application traces may also carry request-level attributes and captured content:
 
@@ -206,7 +223,7 @@ flowchart TD
     P[Your existing RAG project] --> O[Supplied answers and contexts]
     O --> H[Evaluation metrics and optional RAGAS]
     G --> H
-    H --> I[SQLite + report JSON + dashboard]
+    H --> I[PostgreSQL + dashboard]
     H -. Optional .-> M[MLflow Runs and connected evaluation spans]
 ```
 
@@ -290,7 +307,7 @@ Your project fetches question IDs/text from
 evaluates your real outputs, without running its built-in RAG pipeline.
 Submit every question in the selected split; incomplete batches fail explicitly.
 See the [step-by-step API connection guide](docs/INTEGRATION.md#recommended-your-project-calls-observatory)
-for the payload, local session token and result polling.
+for the payload, API key and result polling.
 
 Use **Integrations** in the dashboard to submit a JSON array or JSONL file containing answers and contexts your project already generated. This does not replace your retriever or model provider.
 
@@ -410,14 +427,14 @@ Live built-in token usage comes from the provider. Offline token counts are labe
 
 ## Storage, execution and security scope
 
-- `artifacts/observatory.sqlite`: runs, traces, immutable benchmark versions and durable jobs; SQLite WAL with indexed lookups.
-- `artifacts/reports/<run-id>.json`: portable run and per-question results.
-- Queue states: `QUEUED`, `RUNNING`, `COMPLETE`, `FAILED`, `INTERRUPTED`.
-- One worker processes jobs serially. Queued jobs survive restart; previously running jobs are marked interrupted and must be resubmitted. No automatic partial resume, distributed workers or running-job cancellation.
+- PostgreSQL: users, runs, traces, immutable benchmark versions, jobs, collections and document chunks.
+- `artifacts/documents/`: uploaded files.
+- Queue states: `QUEUED`, `RUNNING`, `COMPLETE`, `FAILED`, `CANCELLED`.
+- One worker processes jobs serially. Jobs survive restarts: an interrupted job starts again from the beginning, up to three times. Jobs can be cancelled, and failed or cancelled jobs retried. A second worker waits as a standby.
 - Up to eight queued/running jobs and 500 questions per job. These are local guardrails, not demonstrated capacity guarantees.
 - HTTP run/trace reads use `limit`/`offset` pagination. The dashboard currently displays the latest 100 runs and first 100 traces per selected run. API clients can retrieve further pages.
 
-Use one server process per database. The service listens only on loopback. Host/Origin checks and a local session token protect browser mutations from cross-site requests; the SDK bootstraps the session automatically. This is not user authentication, tenant isolation or a remotely deployable security boundary. Do not expose it publicly without adding an appropriate server/authentication layer.
+Every API request needs a browser session or API key, except sign-in and `/api/v1/health`. Passwords are hashed with scrypt; tokens are stored only as hashes. Sign-in allows 10 attempts per five minutes, and each user 600 requests per minute, counted within the one server process. All ports are published on loopback only. Before exposing the service, set `POSTGRES_PASSWORD` and put an HTTPS proxy in front of it.
 
 Local reports retain evidence, questions and responses. Telemetry email/key redaction is deliberately limited. Built-in MLflow-enabled runs upload the entire benchmark artifact. External MLflow evaluation stores supplied answers and context-derived judging data in traces. Live generation/RAGAS sends relevant data to configured providers. Use approved data and destinations; no remote integration is enabled by default.
 
@@ -435,7 +452,7 @@ See [scaling measurements and design limits](docs/SCALABILITY.md) and [the inter
 
 Lint and format with `python -m pip install -r requirements.txt`, then `python -m ruff check .` and `python -m ruff format .`.
 
-The test suite covers numerical formulas, optimized/full-scan score parity, paired comparisons, provenance, custom labels, actual optional document parsers, HTTP security/validation, asynchronous jobs/recovery/backpressure, application tracing, SDK integration, external evaluation, provider readiness, native Ollama token usage and Windows UTF-8 console output. The Windows-only console test skips on Linux; parser tests skip if their optional libraries are absent, and document chat tests skip if PostgreSQL is not running. Unit-level provider/MLflow contracts use fakes. Real local provider verification uses `examples/smoke_local.py`; hosted generation and RAGAS scoring have not been tested with paid provider calls.
+The test suite covers numerical formulas, optimized/full-scan score parity, paired comparisons, provenance, custom labels, actual optional document parsers, HTTP security/validation, asynchronous jobs/recovery/backpressure, application tracing, SDK integration, external evaluation, provider readiness, native Ollama token usage and Windows UTF-8 console output. The Windows-only console test skips on Linux; parser tests skip if their optional libraries are absent, and database tests need PostgreSQL, using a temporary schema for each test. Unit-level provider/MLflow contracts use fakes. Real local provider verification uses `examples/smoke_local.py`; hosted generation and RAGAS scoring have not been tested with paid provider calls.
 
 ## Troubleshooting
 
@@ -443,7 +460,8 @@ The test suite covers numerical formulas, optimized/full-scan score parity, pair
 | --- | --- |
 | RAGAS is installed but its checkbox is disabled | For Ollama, start the service and pull the configured judge and embedding models; for OpenAI, set the server key. Refresh and select live generation for built-in experiments |
 | MLflow job cannot connect | Start `start-mlflow.ps1`; check that the server's `MLFLOW_TRACKING_URI` matches its address |
-| “Missing local session token” after a restart | Preserve any unsaved draft, refresh the browser, or construct a new SDK client |
+| “Sign in or send a valid API key” | Sign in again, or set `OBSERVATORY_API_KEY` to a current key |
+| Jobs stay `QUEUED` | Check that the worker is running: `.\docker\docker.ps1 logs worker` |
 | Port already in use | Use the existing service or stop your earlier instance; the scripts also accept `-Port` |
 | Upload succeeded but experiment has no labeled cases | Open the benchmark, add questions/references/relevant IDs, save the new version, and select that version when launching |
 | No RAGAS scores in an offline result | Expected: offline proxies and RAGAS scores are separate; enable the judge for a supported live/external evaluation |
@@ -458,17 +476,17 @@ observatory/
   application_traces.py Trace contract shared by the SDK and API
   api/                  FastAPI app: routes, schemas, local request checks, dashboard files
   services/             Document ingestion, chat, dataset imports, evaluation requests
-  worker/               Bounded durable queue and one background worker
+  worker/               Background worker process
   evaluation/           Benchmarks, experiments, external evaluation, metrics
     runs.py             Scoring, summaries, MLflow logging and reports shared by evaluators
   rag/                  Parsing, OCR, chunking, TF-IDF / BM25 / RRF
   llm/                  Ollama/OpenAI chat, embeddings and vision, RAGAS judge
-  storage/              SQLite runs/jobs/traces; PostgreSQL documents/chunks
+  storage/              PostgreSQL schema, users, runs, jobs, traces and documents
   static/               Browser UI, no CDN or build step
 examples/         Labeled benchmark and runnable integration adapter
 tests/            Numerical, parser, pipeline and HTTP integration tests
 docs/             Integration, scalability and interview guides
-start-dashboard.ps1  Start Observatory with the project environment
+start-dashboard.ps1  Start Observatory and its worker with the project environment
 start-mlflow.ps1     Start the local MLflow tracking server
 requirements.txt     All dependencies, grouped by purpose
 docker/              Dockerfile, Compose files and PowerShell wrapper

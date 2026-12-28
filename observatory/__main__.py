@@ -1,4 +1,5 @@
 import argparse
+import getpass
 import json
 import os
 import sys
@@ -31,6 +32,11 @@ def build_parser():
     demo.set_defaults(split="dev", mode="offline", mlflow=False, ragas=False, dataset=None)
     serve = sub.add_parser("serve", help="Open the local observability dashboard")
     serve.add_argument("--port", type=int, default=8000)
+    sub.add_parser("worker", help="Run queued uploads and experiments; the dashboard needs one running")
+    user = sub.add_parser("user", help="Create a dashboard user or reset their password")
+    user.add_argument("email")
+    user.add_argument("--remove", action="store_true", help="Delete the user, their sessions and API keys")
+    user.add_argument("--admin", action=argparse.BooleanOptionalAction, help="Let the user see everyone's traces")
     add_run_options(sub.add_parser("sweep", help="Run a reproducible retrieval ablation"))
     run = sub.add_parser("run", help="Run a single configuration, including final held-out evaluation")
     run.add_argument("--strategy", choices=STRATEGIES, default="bm25")
@@ -52,6 +58,24 @@ def run_ingest(args):
 
     data = import_documents(args.documents, args.output, args.chunk_words, args.overlap_words)
     print(f"Imported {len(data['documents'])} chunks into {args.output}. Add labeled cases before running experiments.")
+
+
+def manage_user(database, args):
+    from .storage.users import Users
+
+    if args.remove:
+        Users(database).remove(args.email)
+        print(f"Removed {args.email}")
+        return
+    if args.admin is not None:
+        Users(database).set_admin(args.email, args.admin)
+        print(f"{args.email} is {'now' if args.admin else 'no longer'} an admin")
+        return
+    password = getpass.getpass("Password: ")
+    if password != getpass.getpass("Repeat password: "):
+        raise SystemExit("The passwords do not match")
+    Users(database).set_password(args.email, password)
+    print(f"{args.email} can sign in")
 
 
 def configurations(args):
@@ -93,13 +117,23 @@ def main():
     if args.command == "ingest":
         run_ingest(args)
         return
-    from .storage.sqlite import Store
+    from .storage.database import ROOT, Database
+    from .storage.results import Store
 
-    store = Store()
+    database, files = Database(), ROOT / "artifacts" / "documents"
+    store = Store(database)
     if args.command == "serve":
         from .api.app import serve
 
-        serve(store, args.port)
+        serve(database, files, args.port)
+    elif args.command == "worker":
+        from .storage.documents import DocumentStore
+        from .worker.jobs import Worker
+
+        print("Worker started", flush=True)
+        Worker(store, DocumentStore(database, files)).run()
+    elif args.command == "user":
+        manage_user(database, args)
     elif args.command == "compare":
         from .evaluation.experiment import compare
 

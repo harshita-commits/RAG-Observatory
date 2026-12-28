@@ -15,7 +15,6 @@ from .runs import (
     record_ragas,
     record_score,
     retrieval_candidates,
-    save_run,
     summarize_run,
     tracked_run,
 )
@@ -234,5 +233,5 @@ def evaluate_external(
         run["gates"] = {"pipeline_errors": {"passed": run["summary"]["error_rate"] == 0, "threshold": 0}}
         if mlflow:
             log_run(mlflow, run)
-        save_run(store, run, results)
+        store.save(run, results)
     return run

@@ -1,35 +1,17 @@
-"""One bounded, durable local job queue. It is not a distributed task broker."""
+"""Background worker: runs queued jobs one at a time in its own process."""
 
 import threading
 
+from ..errors import JobCancelledError
 from ..evaluation.experiment import run_experiment
 from ..evaluation.external import evaluate_external
 from ..services.ingestion import ingest_document
-from ..services.submissions import prepare_experiment, prepare_external, prepare_predictions
 
 
-class Jobs:
-    def __init__(self, store, documents=None):
+class Worker:
+    def __init__(self, store, documents):
         self.store, self.documents = store, documents
         self.stop = threading.Event()
-        self.thread = None
-
-    def start(self):
-        self.store.recover_jobs()
-        self.thread = threading.Thread(target=self.work, daemon=True, name="observatory-worker")
-        self.thread.start()
-
-    def submit_experiment(self, request):
-        return self.store.enqueue(prepare_experiment(self.store, request))
-
-    def submit_external(self, request):
-        return self.store.enqueue(prepare_external(request))
-
-    def submit_predictions(self, request):
-        return self.store.enqueue(prepare_predictions(self.store, request))
-
-    def submit_ingestion(self, document_id):
-        return self.store.enqueue({"kind": "ingestion", "document_id": document_id, "total": 1})
 
     def _run(self, request, progress):
         """Do the work and return the job fields it completes."""
@@ -70,25 +52,30 @@ class Jobs:
             return False
 
         def progress(done, total):
-            self.store.update_job(job["id"], progress=done, total=total)
+            self.store.report_progress(job["id"], done, total)
 
         try:
-            self.store.update_job(job["id"], **self._run(job["request"], progress))
+            self.store.finish_job(job["id"], **self._run(job["request"], progress))
+        except JobCancelledError:
+            pass
         except Exception as exc:
             # Type only: provider exception messages may contain sensitive request text.
             message = (
                 f"{type(exc).__name__}: worker failed; check server configuration. "
                 "No secret-bearing error text is exported."
             )
-            self.store.update_job(job["id"], status="FAILED", error=message)
+            self.store.finish_job(job["id"], "FAILED", error=message)
         return True
 
-    def work(self):
-        while not self.stop.is_set():
-            if not self.process_one():
-                self.stop.wait(0.5)
-
-    def close(self):
-        self.stop.set()
-        if self.thread:
-            self.thread.join(timeout=2)
+    def run(self):
+        """Process jobs until stopped. Any other worker waits here until this one exits."""
+        with self.store.connect() as lock:
+            lock.autocommit = True
+            # PostgreSQL releases this lock when the process dies, so a job found running has no owner.
+            lock.execute("SELECT pg_advisory_lock(hashtext(current_schema() || '.worker'))")
+            self.store.recover_jobs()
+            while not self.stop.is_set():
+                # Fails if the connection holding the lock was lost; restarting then recovers safely.
+                lock.execute("SELECT 1")
+                if not self.process_one():
+                    self.stop.wait(0.5)

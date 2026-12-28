@@ -2,8 +2,9 @@
 
 import logging
 import re
-import sqlite3
 import time
+
+import psycopg
 
 from ..errors import ConflictError, UnavailableError
 from ..limits import MAX_CONTENT_CHARS
@@ -28,13 +29,13 @@ CLAIMS_PROMPT = (
 )
 
 
-def _store_tracer(store):
-    """Create a local trace recorder that saves directly to SQLite without HTTP."""
+def _store_tracer(store, user_id):
+    """Create a local trace recorder that saves directly to the database without HTTP."""
 
     def save(payload):
         try:
-            store.save_application_trace(payload)
-        except (ValueError, sqlite3.Error) as exc:
+            store.save_application_trace(payload, user_id)
+        except (ValueError, UnavailableError, psycopg.Error) as exc:
             logger.warning("Chat trace was not saved (%s)", type(exc).__name__)
 
     return TraceRecorder("document-chat", save, capture_content=True)
@@ -85,19 +86,21 @@ def _retrieve(trace, documents, collection_id, question, history, top_k):
 
 
 def _generate(trace, messages, answer):
-    usage, started = {}, time.perf_counter()
+    usage, started, ttft_ms = {}, time.perf_counter(), None
     with trace.span("generate"):
         for text in stream_chat(messages, usage):
+            if ttft_ms is None:
+                ttft_ms = (time.perf_counter() - started) * 1000
             answer.append(text)
             yield text
-    trace.record_model_attempt(**usage, latency_ms=(time.perf_counter() - started) * 1000)
+    trace.record_model_attempt(**usage, ttft_ms=ttft_ms, latency_ms=(time.perf_counter() - started) * 1000)
 
 
-def chat(store, documents, collection_id, question, history, top_k):
+def chat(store, documents, user_id, collection_id, question, history, top_k):
     """Yield (event, data): sources, then token repeatedly, then done, or error after a mid-answer failure."""
     streaming, answer = False, []
     try:
-        with _store_tracer(store).trace("chat") as trace:
+        with _store_tracer(store, user_id).trace("chat") as trace:
             trace.record_content("question", question)
             chunks = _retrieve(trace, documents, collection_id, question, history, top_k)
             messages = _messages(question, history, chunks)

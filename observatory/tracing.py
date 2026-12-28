@@ -8,11 +8,11 @@ import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from urllib.error import HTTPError, URLError
+from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import Request
 
-from ._http import fetch_session_token, no_proxy_opener
+from ._http import authorization, no_proxy_opener
 from .application_traces import (
     MAX_SPANS,
     MAX_TRACE_BYTES,
@@ -55,7 +55,7 @@ class TraceRecorder:
 class ApplicationTracer(TraceRecorder):
     """Capture completed traces without sending application content by default."""
 
-    def __init__(self, project, base_url="http://127.0.0.1:8000", capture_content=False, queue_size=128):
+    def __init__(self, project, base_url="http://127.0.0.1:8000", capture_content=False, queue_size=128, api_key=None):
         super().__init__(project, self._submit, capture_content=capture_content)
         if isinstance(queue_size, bool) or not isinstance(queue_size, int) or not 1 <= queue_size <= 10000:
             raise ValueError("queue_size must be between 1 and 10000")
@@ -71,12 +71,12 @@ class ApplicationTracer(TraceRecorder):
         ):
             raise ValueError("Application tracing supports only a local HTTP Observatory address")
         self.base_url = base_url.rstrip("/")
+        self._headers = authorization(api_key)
         self._queue = queue.Queue(maxsize=queue_size)
         self._condition = threading.Condition()
         self._pending = 0
         self._closed = False
         self._stop = threading.Event()
-        self._token = None
         self._dropped = 0
         self._failed = 0
         self._opener = no_proxy_opener()
@@ -98,29 +98,11 @@ class ApplicationTracer(TraceRecorder):
                 return
             self._pending += 1
 
-    def _request(self, method, path, body=None):
-        headers = {"Content-Type": "application/json"}
-        if self._token:
-            headers["X-Observatory-Token"] = self._token
-        request = Request(self.base_url + path, data=body, headers=headers, method=method)
-        with self._opener.open(request, timeout=5) as response:
-            return json.load(response)
-
     def _send(self, payload):
-        if not self._token:
-            self._refresh_token()
-        try:
-            self._request("POST", "/api/v1/application-traces", payload)
-        except HTTPError as exc:
-            if exc.code != 403:
-                raise
-            exc.close()
-            self._token = None
-            self._refresh_token()
-            self._request("POST", "/api/v1/application-traces", payload)
-
-    def _refresh_token(self):
-        self._token = fetch_session_token(self._opener, self.base_url, timeout=5)
+        headers = {**self._headers, "Content-Type": "application/json"}
+        request = Request(self.base_url + "/api/v1/application-traces", payload, headers)
+        with self._opener.open(request, timeout=5):
+            pass
 
     def _send_loop(self):
         while not self._stop.is_set() or not self._queue.empty():

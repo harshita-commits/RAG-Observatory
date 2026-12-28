@@ -36,20 +36,22 @@ Record ranked chunks and provider calls to fill the same **Retrieval candidates*
 trace.record_candidates([
     {"chunk_id": "policy-1", "source": "policy.pdf", "score": 0.91, "text": chunk_text},
 ])
-trace.record_model_attempt("llama3.2:3b", provider="ollama", latency_ms=1200,
+trace.record_model_attempt("llama3.2:3b", provider="ollama", latency_ms=1200, ttft_ms=300,
                            input_tokens=850, output_tokens=64, finish_reason="stop")
 ```
 
 Candidate `text` and `source` are discarded unless `capture_content=True`; `chunk_id` and `score` are always stored. Both views use one renderer, but live requests have no reference answer or quality scores because they are unlabeled.
 
-The SDK delivers completed traces through a bounded, in-memory background queue. Queue overflow, oversized traces, and delivery errors are logged and counted. Additional spans beyond the 100-span limit are omitted, and the trace is marked truncated. `flush()` and `close()` return whether the queue drained; check `delivery_stats["failed"]` and `delivery_stats["dropped"]` to determine whether deliveries failed. There is no durable retry or guarantee of delivery on process exit. Create one tracer per application process, and close it on shutdown after active requests finish; a trace completed after closing is dropped. Use a separate trace for each request. Do not share a single trace across concurrent threads or asynchronous tasks; concurrent traces can share a tracer. The SDK supports loopback HTTP only; it is not a remote collector or authentication mechanism.
+`ttft_ms` is the optional time from calling the model to its first text, including any model loading but not retrieval.
 
-For direct local HTTP integrations, fetch the token from `GET /api/v1/session?token_only=1` and send it as `X-Observatory-Token` on POST requests. The token-only endpoint does not check model-provider capabilities.
+The SDK delivers completed traces through a bounded, in-memory background queue. Queue overflow, oversized traces, and delivery errors are logged and counted. Additional spans beyond the 100-span limit are omitted, and the trace is marked truncated. `flush()` and `close()` return whether the queue drained; check `delivery_stats["failed"]` and `delivery_stats["dropped"]` to determine whether deliveries failed. There is no durable retry or guarantee of delivery on process exit. Create one tracer per application process, and close it on shutdown after active requests finish; a trace completed after closing is dropped. Use a separate trace for each request. Do not share a single trace across concurrent threads or asynchronous tasks; concurrent traces can share a tracer. The SDK supports loopback HTTP only.
+
+For direct HTTP integrations, send an API key as `Authorization: Bearer <key>`. The SDK reads it from `OBSERVATORY_API_KEY` or the `api_key` argument.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | POST | `/api/v1/application-traces` | Store one validated, completed version-1 trace; maximum 256 KiB |
-| GET | `/api/v1/application-traces?limit=100&offset=0` | List trace metadata; maximum page size 200 |
+| GET | `/api/v1/application-traces?limit=100&offset=0` | List your traces with timing, TTFT and tokens; optional `search`, `status` (`OK`/`ERROR`) and `since` (ISO time) |
 | GET | `/api/v1/application-traces/{id}` | Read the full stored trace |
 
 The SDK emits the contract; see `observatory/application_traces.py` for its accepted fields. These traces are separate from experiment runs, contain no quality score, and do not require labeled questions. The dashboard displays the latest 100; API clients can paginate. Correlating traces with labeled tests, framework adapters, multi-user access, retention controls, and distributed ingestion are not implemented.
@@ -127,8 +129,7 @@ separately reviewed failure cohort using the existing full-record API.
 Missing relevant evidence must remain missing from `contexts` so retrieval
 misses are measured honestly.
 
-First fetch the token from `GET /api/v1/session` and send it in
-`X-Observatory-Token` on the POST with `Content-Type: application/json`. The
+Send your API key as `Authorization: Bearer <key>` on the POST with `Content-Type: application/json`. The
 response is HTTP 202 with a job ID; poll `GET /api/v1/jobs/{id}` until terminal.
 Acceptance is not a quality pass. Refresh the dashboard to load newly completed
 runs, or open them from **Recent jobs**.
@@ -153,7 +154,7 @@ Keep the project/corpus version unchanged for comparisons only when the source
 corpus really is unchanged. Register a new benchmark and version the project name
 when the corpus changes. The external evaluator's fingerprint still uses the
 project name and gold labels, not an independently verified external corpus.
-This remains a loopback-only, single-user evaluation API, not a remote production
+This remains a loopback-only evaluation API, not a remote production
 collector. In containers, loopback refers to that container; run the caller on
 the host or arrange an approved local connection rather than exposing the
 service publicly.
@@ -230,7 +231,11 @@ The existing-generation step executes where your application calls the SDK, not 
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/api/v1/session` | Local session token, parser/provider capabilities and limits |
+| GET | `/api/v1/session` | Signed-in user, parser/provider capabilities and limits |
+| GET, POST | `/api/v1/api-keys` | List or create your API keys |
+| DELETE | `/api/v1/api-keys/{id}` | Revoke an API key |
+| POST | `/api/v1/jobs/{id}/cancel` | Cancel a queued or running job |
+| POST | `/api/v1/jobs/{id}/retry` | Run a failed or cancelled job again |
 | GET | `/api/v1/datasets` | Registered immutable benchmark metadata |
 | GET | `/api/v1/datasets/{id}` | Full benchmark JSON |
 | GET | `/api/v1/datasets/{id}/questions?split=test` | Case IDs and questions only for a labeled split |
@@ -247,11 +252,11 @@ The existing-generation step executes where your application calls the SDK, not 
 | GET | `/api/v1/trace/{id}` | Full trace record |
 | GET | `/api/v1/compare?baseline={id}&candidate={id}` | Paired recall comparison |
 
-Read-page `limit` is capped at 200. Invalid inputs receive 400/404, cross-origin or missing-session-token writes receive 403, and a full local queue receives 429. Submission returns 202 with a job ID. It does not wait for LLM/judge requests to complete.
+Read-page `limit` is capped at 200. Invalid inputs receive 400/404, requests without valid credentials receive 401, cross-origin requests 403, and a full queue 429. Submission returns 202 with a job ID. It does not wait for LLM/judge requests to complete.
 
-Errors return `{"error": "message"}`; malformed requests also include `details` with one `{field, message}` per problem. Statuses: 400 invalid request, 403 missing token or foreign origin, 404 unknown ID, 413 body too large, 429 queue full. Interactive documentation is served at `/docs`.
+Errors return `{"error": "message"}`; malformed requests also include `details` with one `{field, message}` per problem. Statuses: 400 invalid request, 401 missing or invalid credentials, 403 foreign origin, 404 unknown ID, 409 conflict, 413 body too large, 429 queue full or rate limited, 503 database or model unavailable. Interactive documentation is served at `/docs`.
 
-For direct HTTP clients, first read `/api/v1/session`, then include its `token` as `X-Observatory-Token` for POST requests with `Content-Type: application/json`. Do not include credentials in URLs. The Python client does this automatically. Tokens change when the server restarts; initialize a new client after restart.
+For direct HTTP clients, send `Authorization: Bearer <key>` with every request. Create a key in the dashboard. Do not include credentials in URLs.
 
 Built-in experiment payload:
 
@@ -280,6 +285,6 @@ The raw JSON body has a 30 MiB limit, accounting for base64 expansion. The extra
 
 For external RAGAS evaluation, configure the judge and embeddings in the Observatory server environment (Ollama with downloaded local models, or a hosted provider with credentials). The client does not send provider credentials. External RAGAS can evaluate saved answers from any generator provider; it only requires the configured evaluation provider to work.
 
-The local session mechanism is cross-site request protection, not user authentication. Any trusted local process can access this loopback service. There are no remote deployments, tenant permissions or public CORS configuration here. Use only one server process per database.
+Application traces belong to the user whose API key sent them and are visible only to that user and admins. When a user is removed, their traces remain visible to admins. All other data is shared between accounts. There are no remote deployments or public CORS configuration here. Use one server process, because rate limits are counted in memory.
 
 Local reports preserve supplied data. RAGAS may transmit questions, references, answers and contexts to its configured judge/embedding providers. MLflow traces preserve selected evaluation data when enabled. Use approved documents/destinations and add comprehensive access control/redaction before processing sensitive workloads.

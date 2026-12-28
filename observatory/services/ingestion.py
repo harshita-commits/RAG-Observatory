@@ -3,7 +3,7 @@
 import hashlib
 from pathlib import Path
 
-from ..errors import UnavailableError
+from ..errors import JobCancelledError, UnavailableError
 from ..llm.client import embed
 from ..llm.providers import capabilities, settings
 from ..rag.chunking import make_chunks
@@ -11,7 +11,7 @@ from ..rag.documents import validate_upload_bytes
 from ..rag.extraction import FORMATS, extract_elements
 
 
-def add_document(documents, jobs, collection_id, name, content, vision):
+def add_document(documents, store, collection_id, name, content, vision):
     """Store one file and queue its ingestion."""
     name = Path(name.replace("\\", "/")).name
     suffix = Path(name).suffix.lower()
@@ -29,7 +29,7 @@ def add_document(documents, jobs, collection_id, name, content, vision):
         path = documents.path(document)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
-        job = jobs.submit_ingestion(document["id"])
+        job = store.enqueue({"kind": "ingestion", "document_id": document["id"], "total": 1})
     except Exception:
         documents.delete_document(document["id"])
         raise
@@ -52,11 +52,11 @@ def ingest_document(documents, document_id, progress):
         elements = extract_elements(documents.path(document), document["name"], document["vision"], report)
         chunks = make_chunks(elements)
         vectors = embed([chunk["text"] for chunk in chunks], "document")
-        documents.save_chunks(document_id, chunks, vectors, settings()["embedding_model"])
         progress(steps, steps)
+        documents.save_chunks(document_id, chunks, vectors, settings()["embedding_model"])
     except Exception as exc:
         # Parser errors can quote document content; only messages written here are shown.
-        known = isinstance(exc, (ValueError, UnavailableError)) and type(exc).__module__ in (
+        known = isinstance(exc, (ValueError, UnavailableError, JobCancelledError)) and type(exc).__module__ in (
             "builtins",
             "observatory.errors",
         )

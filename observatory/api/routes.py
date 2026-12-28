@@ -1,9 +1,10 @@
 """API endpoints. Handlers are synchronous, so FastAPI runs them in its thread pool."""
 
 import importlib.util
-from typing import Annotated, Any
+from datetime import datetime
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Query
 
 from ..errors import NotFoundError
 from ..evaluation.experiment import compare, drift_report
@@ -11,15 +12,14 @@ from ..limits import LIMITS
 from ..llm.providers import capabilities
 from ..rag.documents import FORMATS
 from ..services.datasets import dataset_questions, import_uploads, register_dataset
+from ..services.submissions import prepare_experiment, prepare_external, prepare_predictions
 from . import schemas
-from .dependencies import JobsDep, StoreDep
-from .security import require_token
+from .dependencies import StoreDep
+from .security import UserDep
 
 OPTIONAL_MODULES = ("mlflow", "ragas")
 
 router = APIRouter(responses={"4XX": {"model": schemas.ErrorResponse}})
-write = APIRouter(dependencies=[Depends(require_token)])
-
 
 Limit = Annotated[int, Query(ge=0, le=200)]
 Offset = Annotated[int, Query(ge=0, le=10_000_000)]
@@ -32,13 +32,11 @@ def found(value, label):
 
 
 @router.get("/session", tags=["session"])
-def session(request: Request, token_only: bool = False) -> dict[str, Any]:
-    """Session token for write requests, plus parser/provider capabilities and limits."""
-    token = {"token": request.app.state.token}
-    if token_only:
-        return token
+def session(user: UserDep) -> dict[str, Any]:
+    """The signed-in user, plus parser/provider capabilities and limits."""
     return {
-        **token,
+        "email": user["email"],
+        "admin": user["admin"],
         "formats": sorted(FORMATS),
         "limits": LIMITS,
         "capabilities": {
@@ -64,44 +62,56 @@ def get_dataset_questions(dataset_id: str, store: StoreDep, split: schemas.Split
     return dataset_questions(store, dataset_id, split)
 
 
-@write.post("/datasets", status_code=201, tags=["datasets"])
+@router.post("/datasets", status_code=201, tags=["datasets"])
 def create_dataset(body: schemas.DatasetRequest, store: StoreDep) -> schemas.Identifier:
     """Register an immutable benchmark; its ID is derived from its content."""
     return register_dataset(store, body.payload())
 
 
-@write.post("/uploads", status_code=201, tags=["datasets"])
+@router.post("/uploads", status_code=201, tags=["datasets"])
 def upload_documents(body: schemas.UploadRequest, store: StoreDep) -> schemas.UploadResponse:
     """Extract and chunk files into an unlabeled benchmark."""
     return import_uploads(store, body.payload())
 
 
-@write.post("/experiments", status_code=202, tags=["jobs"], response_model_exclude_unset=True)
-def submit_experiment(body: schemas.ExperimentRequest, jobs: JobsDep) -> schemas.Job:
+@router.post("/experiments", status_code=202, tags=["jobs"])
+def submit_experiment(body: schemas.ExperimentRequest, store: StoreDep) -> schemas.Job:
     """Queue a built-in RAG experiment on a registered benchmark."""
-    return jobs.submit_experiment(body.payload())
+    return store.enqueue(prepare_experiment(store, body.payload()))
 
 
-@write.post("/evaluations", status_code=202, tags=["jobs"], response_model_exclude_unset=True)
-def submit_evaluation(body: schemas.EvaluationRequest, jobs: JobsDep) -> schemas.Job:
+@router.post("/evaluations", status_code=202, tags=["jobs"])
+def submit_evaluation(body: schemas.EvaluationRequest, store: StoreDep) -> schemas.Job:
     """Queue evaluation of outputs from an existing pipeline."""
-    return jobs.submit_external(body.payload())
+    return store.enqueue(prepare_external(body.payload()))
 
 
-@write.post("/predictions", status_code=202, tags=["jobs"], response_model_exclude_unset=True)
-def submit_predictions(body: schemas.PredictionRequest, jobs: JobsDep) -> schemas.Job:
+@router.post("/predictions", status_code=202, tags=["jobs"])
+def submit_predictions(body: schemas.PredictionRequest, store: StoreDep) -> schemas.Job:
     """Join predictions to a saved benchmark's labels and queue their evaluation."""
-    return jobs.submit_predictions(body.payload())
+    return store.enqueue(prepare_predictions(store, body.payload()))
 
 
-@router.get("/jobs", tags=["jobs"], response_model_exclude_unset=True)
+@router.get("/jobs", tags=["jobs"])
 def list_jobs(store: StoreDep) -> list[schemas.Job]:
     return store.jobs()
 
 
-@router.get("/jobs/{job_id}", tags=["jobs"], response_model_exclude_unset=True)
+@router.get("/jobs/{job_id}", tags=["jobs"])
 def get_job(job_id: str, store: StoreDep) -> schemas.Job:
     return store.job(job_id)
+
+
+@router.post("/jobs/{job_id}/cancel", tags=["jobs"])
+def cancel_job(job_id: str, store: StoreDep) -> schemas.Job:
+    """A running job stops after its current page or question."""
+    return store.cancel_job(job_id)
+
+
+@router.post("/jobs/{job_id}/retry", tags=["jobs"])
+def retry_job(job_id: str, store: StoreDep) -> schemas.Job:
+    """Run a failed or cancelled job again from the start."""
+    return store.retry_job(job_id)
 
 
 @router.get("/runs", tags=["results"])
@@ -138,22 +148,28 @@ def drift() -> dict[str, Any]:
 
 @router.get("/application-traces", tags=["application traces"])
 def list_application_traces(
-    store: StoreDep, limit: Limit = 100, offset: Offset = 0
+    user: UserDep,
+    store: StoreDep,
+    limit: Limit = 100,
+    offset: Offset = 0,
+    search: Annotated[str, Query(max_length=200, description="Matches the question, name, project, ID or user")] = "",
+    status: Literal["OK", "ERROR"] | None = None,
+    since: datetime | None = None,
 ) -> list[schemas.ApplicationTraceSummary]:
-    return store.application_traces(limit, offset)
+    """Your own traces, newest first; admins see everyone's."""
+    return store.application_traces(user, limit, offset, search, status, since)
 
 
 @router.get("/application-traces/{trace_id}", tags=["application traces"])
-def get_application_trace(trace_id: str, store: StoreDep) -> dict[str, Any]:
-    return found(store.application_trace(trace_id), "Application trace")
+def get_application_trace(trace_id: str, user: UserDep, store: StoreDep) -> dict[str, Any]:
+    return found(store.application_trace(trace_id, user), "Application trace")
 
 
-@write.post("/application-traces", status_code=201, tags=["application traces"])
-def create_application_trace(body: schemas.ApplicationTraceRequest, store: StoreDep) -> schemas.Identifier:
-    """Store one completed trace of at most 256 KiB."""
+@router.post("/application-traces", status_code=201, tags=["application traces"])
+def create_application_trace(
+    body: schemas.ApplicationTraceRequest, user: UserDep, store: StoreDep
+) -> schemas.Identifier:
+    """Store one completed trace of at most 256 KiB, owned by the API key's user."""
     trace = body.payload()
-    store.save_application_trace(trace)
+    store.save_application_trace(trace, user["id"])
     return trace
-
-
-router.include_router(write)

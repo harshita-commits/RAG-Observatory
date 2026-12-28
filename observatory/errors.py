@@ -10,6 +10,10 @@ class ConflictError(Exception):
     """The request clashes with the current state, such as a duplicate."""
 
 
+class JobCancelledError(Exception):
+    """Raised inside a running job after someone cancels it."""
+
+
 class QueueFullError(OverflowError):
     pass
 

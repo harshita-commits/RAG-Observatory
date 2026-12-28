@@ -1,17 +1,15 @@
-"""Shared standard-library HTTP helpers for loopback Observatory clients."""
+"""Standard-library HTTP helpers shared by the SDK client and tracer."""
 
-import json
-from urllib.request import ProxyHandler, Request, build_opener
+import os
+from urllib.request import ProxyHandler, build_opener
 
 
 def no_proxy_opener():
     return build_opener(ProxyHandler({}))
 
 
-def fetch_session_token(opener, base_url, timeout=5):
-    request = Request(f"{base_url}/api/v1/session?token_only=1", headers={"Content-Type": "application/json"})
-    with opener.open(request, timeout=timeout) as response:
-        session = json.load(response)
-    if not isinstance(session, dict) or not isinstance(session.get("token"), str) or not session["token"]:
-        raise ValueError("Invalid session response")
-    return session["token"]
+def authorization(api_key=None):
+    key = api_key or os.environ.get("OBSERVATORY_API_KEY")
+    if not key:
+        raise ValueError("Pass api_key or set OBSERVATORY_API_KEY; create a key in the dashboard")
+    return {"Authorization": f"Bearer {key}"}

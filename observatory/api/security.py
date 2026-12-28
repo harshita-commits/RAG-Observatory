@@ -1,31 +1,59 @@
-"""Loopback-only request checks and the local session token."""
+"""Authentication, rate limits and cross-site request checks."""
 
-import hmac
+import threading
+import time
+from collections import Counter
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from fastapi import Depends, HTTPException, Request
-from fastapi.security import APIKeyHeader
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from ..limits import MAX_BODY_BYTES, MAX_TRACE_BYTES
+from .dependencies import UsersDep
 
-LOCAL_HOSTS = {"127.0.0.1", "localhost"}
+SESSION_COOKIE = "observatory_session"
+bearer = HTTPBearer(auto_error=False, description="An API key")
 
-token_header = APIKeyHeader(name="X-Observatory-Token", auto_error=False)
+
+class RateLimiter:
+    """Counts requests per key in fixed time windows, within this process."""
+
+    def __init__(self, limit, seconds):
+        self.limit, self.seconds = limit, seconds
+        self._lock = threading.Lock()
+        self._window, self._counts = None, Counter()
+
+    def allow(self, key):
+        window = int(time.monotonic() // self.seconds)
+        with self._lock:
+            if window != self._window:
+                self._window, self._counts = window, Counter()
+            self._counts[key] += 1
+            return self._counts[key] <= self.limit
 
 
-def require_token(request: Request, token: Annotated[str | None, Depends(token_header)]):
-    if not hmac.compare_digest((token or "").encode(), request.app.state.token.encode()):
-        raise HTTPException(403, "Missing local session token; refresh the dashboard or initialize the SDK")
+def require_user(
+    request: Request, users: UsersDep, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]
+):
+    token = credentials.credentials if credentials else request.cookies.get(SESSION_COOKIE)
+    user = users.authenticate(token) if token else None
+    if not user:
+        raise HTTPException(401, "Sign in or send a valid API key")
+    if not request.app.state.request_limiter.allow(user["id"]):
+        raise HTTPException(429, "Too many requests; slow down")
+    return user
+
+
+UserDep = Annotated[dict, Depends(require_user)]
 
 
 def rejection(request):
     """Return (status, message) for a request to refuse before its body is read."""
-    if request.url.hostname not in LOCAL_HOSTS:
-        return 403, "Invalid Host header; access the loopback address"
     origin = request.headers.get("origin")
-    if origin and origin != f"{request.url.scheme}://{request.headers['host']}":
+    if origin and urlsplit(origin).netloc != request.headers.get("host"):
         return 403, "Cross-origin requests are disabled"
-    if request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}:
+    if request.headers.get("sec-fetch-site") in {"cross-site", "same-site"} and request.url.path.startswith("/api/"):
         return 403, "Use the dashboard's own origin"
     if request.method == "POST":
         length = request.headers.get("content-length", "")
