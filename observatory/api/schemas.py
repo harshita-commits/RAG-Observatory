@@ -236,3 +236,42 @@ class ApplicationTraceSummary(BaseModel):
     ttft_ms: float | None
     input_tokens: int | None
     output_tokens: int | None
+
+
+class TraceStatistics(BaseModel):
+    """Times and scores cover successful requests; null means no trace recorded the value."""
+
+    requests: int
+    errors: int
+    duration_p50_ms: float | None
+    duration_p95_ms: float | None
+    ttft_p50_ms: float | None
+    ttft_p95_ms: float | None
+    ttft_requests: int
+    search_p50_ms: float | None
+    answer_p50_ms: float | None
+    tokens_per_second: float | None
+    match_score: float | None
+    input_tokens: int
+    output_tokens: int
+    token_requests: int = Field(description="Requests that reported tokens")
+    finished: int = Field(description="Requests that reported why the model stopped")
+    cut_off: int
+    answers: int = Field(description="Document chat answers checked for sources")
+    unknown: int
+    uncited: int
+
+
+class TraceGroup(TraceStatistics):
+    key: str
+
+
+class TraceMetrics(BaseModel):
+    first_day: str
+    since: datetime
+    total: TraceStatistics
+    days: list[TraceGroup]
+    projects: list[TraceGroup]
+    models: list[TraceGroup]
+    error_types: list[TraceGroup]
+    users: list[TraceGroup] | None = Field(description="Admins only")

@@ -100,6 +100,7 @@ def create_app(database, files):
     @asynccontextmanager
     async def lifespan(_):
         seed_benchmarks(store)
+        store.add_missing_signals()
         yield
 
     app = FastAPI(

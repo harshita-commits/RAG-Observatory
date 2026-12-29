@@ -3,11 +3,12 @@
 import json
 import uuid
 
-from psycopg.types.json import Json
+from psycopg.types.json import Json, Jsonb
 
 from ..application_traces import validate_application_trace
 from ..errors import ConflictError, JobCancelledError, NotFoundError, QueueFullError
 from ..evaluation.benchmark import fingerprint, validate
+from ..evaluation.signals import trace_signals
 from ..limits import MAX_JOB_ATTEMPTS, MAX_PENDING_JOBS
 
 JOB = "id, status, created_at, progress, total, run_id, gates, error"
@@ -16,6 +17,43 @@ RELEASE_DOCUMENTS = """
 UPDATE documents SET status = 'FAILED', error = 'Ingestion was cancelled or interrupted; retry its job or upload again'
 FROM jobs WHERE jobs.id = documents.job_id AND jobs.status IN ('FAILED', 'CANCELLED')
 AND documents.status IN ('QUEUED', 'PROCESSING')
+"""
+# Every read of several application traces goes through this, so the privacy rule lives in one place.
+VISIBLE_TRACES = """
+FROM application_traces t LEFT JOIN users ON users.id = t.user_id
+LEFT JOIN LATERAL jsonb_to_record(t.signals) AS s(
+    model TEXT, ttft_ms FLOAT, tokens_per_second FLOAT, input_tokens BIGINT, output_tokens BIGINT, search_ms FLOAT,
+    answer_ms FLOAT, cut_off BOOLEAN, error_type TEXT, unknown BOOLEAN, uncited BOOLEAN, match_score FLOAT
+) ON true
+WHERE (%(admin)s OR t.user_id = %(id)s) AND (%(since)s::timestamptz IS NULL OR t.started_at >= %(since)s)
+"""
+
+
+def _percentile(share, value):
+    # Failed requests stop early, so they would make the service look faster than it is.
+    return f"percentile_cont({share}) WITHIN GROUP (ORDER BY {value}) FILTER (WHERE t.status = 'OK')"
+
+
+TRACE_STATISTICS = f"""
+count(*) AS requests,
+count(*) FILTER (WHERE t.status = 'ERROR') AS errors,
+{_percentile(0.5, "t.duration_ms")} AS duration_p50_ms,
+{_percentile(0.95, "t.duration_ms")} AS duration_p95_ms,
+{_percentile(0.5, "s.ttft_ms")} AS ttft_p50_ms,
+{_percentile(0.95, "s.ttft_ms")} AS ttft_p95_ms,
+count(s.ttft_ms) FILTER (WHERE t.status = 'OK') AS ttft_requests,
+{_percentile(0.5, "s.search_ms")} AS search_p50_ms,
+{_percentile(0.5, "s.answer_ms")} AS answer_p50_ms,
+{_percentile(0.5, "s.tokens_per_second")} AS tokens_per_second,
+{_percentile(0.5, "s.match_score")} AS match_score,
+coalesce(sum(s.input_tokens), 0) AS input_tokens,
+coalesce(sum(s.output_tokens), 0) AS output_tokens,
+count(coalesce(s.input_tokens, s.output_tokens)) AS token_requests,
+count(s.cut_off) AS finished,
+count(*) FILTER (WHERE s.cut_off) AS cut_off,
+count(s.unknown) AS answers,
+count(*) FILTER (WHERE s.unknown) AS unknown,
+count(*) FILTER (WHERE s.uncited) AS uncited
 """
 
 
@@ -64,21 +102,34 @@ class Store:
         summary = [trace[key] for key in ("id", "project", "name", "started_at", "duration_ms", "status")]
         with self.connect() as db:
             db.execute(
-                "INSERT INTO application_traces (id, project, name, started_at, duration_ms, status, payload, user_id) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-                (*summary, Json(trace), user_id),
+                "INSERT INTO application_traces "
+                "(id, project, name, started_at, duration_ms, status, payload, user_id, signals) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (*summary, Json(trace), user_id, Jsonb(trace_signals(trace))),
             )
 
-    def application_traces(self, viewer, limit=100, offset=0, search="", status=None, since=None):
+    def add_missing_signals(self):
+        """Derive signals for traces saved before signals existed."""
+        with self.connect() as db:
+            rows = db.execute("SELECT id, payload FROM application_traces WHERE signals IS NULL").fetchall()
+            db.cursor().executemany(
+                "UPDATE application_traces SET signals = %s WHERE id = %s",
+                [(Jsonb(trace_signals(row["payload"])), row["id"]) for row in rows],
+            )
+
+    def application_traces(
+        self, viewer, limit=100, offset=0, search="", status=None, since=None, signal=None, project=None, model=None
+    ):
         """Summaries of the traces this user may see: their own, or everyone's for an admin."""
         with self.connect() as db:
             rows = db.execute(
                 "SELECT t.id, t.project, t.name, t.started_at, t.duration_ms, t.status, users.email AS user, "
-                "t.payload->'content'->'question' AS question, t.payload->'model_attempts'->-1 AS attempt "
-                "FROM application_traces t LEFT JOIN users ON users.id = t.user_id "
-                "WHERE (%(admin)s OR t.user_id = %(id)s) "
+                "t.payload->'content'->'question' AS question, s.model, s.ttft_ms, s.input_tokens, s.output_tokens "
+                f"{VISIBLE_TRACES}"
                 "AND (%(status)s::text IS NULL OR t.status = %(status)s) "
-                "AND (%(since)s::timestamptz IS NULL OR t.started_at >= %(since)s) "
+                "AND (%(signal)s::text IS NULL OR (t.signals->>%(signal)s)::boolean) "
+                "AND (%(project)s::text IS NULL OR t.project = %(project)s) "
+                "AND (%(model)s::text IS NULL OR s.model = %(model)s) "
                 "AND (strpos(lower(concat_ws(' ', t.id, t.project, t.name, users.email)), lower(%(search)s)) > 0 "
                 "OR strpos(lower((t.payload->'content'->'question')::text), lower(%(json_search)s)) > 0) "
                 "ORDER BY t.started_at DESC, t.id DESC LIMIT %(limit)s OFFSET %(offset)s",
@@ -86,6 +137,9 @@ class Store:
                     **viewer,
                     "status": status,
                     "since": since,
+                    "signal": signal,
+                    "project": project,
+                    "model": model,
                     "search": search,
                     # Stored questions are JSON strings, so search for the escaped form.
                     "json_search": json.dumps(search)[1:-1],
@@ -94,10 +148,38 @@ class Store:
                 },
             ).fetchall()
         for row in rows:
-            attempt = row.pop("attempt") or {}
-            row.update({key: attempt.get(key) for key in ("model", "ttft_ms", "input_tokens", "output_tokens")})
             row["question"] = row["question"] and row["question"][:300]
         return rows
+
+    def trace_metrics(self, viewer, days, utc_offset):
+        """Statistics over the traces this user may see, for whole local days including today."""
+        # An offset in minutes, because PostgreSQL does not know every time zone name browsers send.
+        zone = "AT TIME ZONE make_interval(mins => %(utc_offset)s)"
+        groups = {
+            "days": f"to_char(t.started_at {zone}, 'YYYY-MM-DD')",
+            "projects": "t.project",
+            "models": "s.model",
+            "error_types": "s.error_type",
+        }
+        if viewer["admin"]:
+            groups["users"] = "coalesce(users.email, 'Removed user')"
+        with self.connect() as db:
+            period = db.execute(
+                f"SELECT to_char(day, 'YYYY-MM-DD') AS first_day, day {zone} AS since FROM "
+                f"(SELECT date_trunc('day', now() {zone}) - make_interval(days => %(days)s) AS day) d",
+                {"utc_offset": utc_offset, "days": days - 1},
+            ).fetchone()
+            values = {**viewer, "since": period["since"], "utc_offset": utc_offset}
+            total = db.execute(f"SELECT {TRACE_STATISTICS} {VISIBLE_TRACES}", values).fetchone()
+            grouped = {
+                name: db.execute(
+                    f"SELECT {key} AS key, {TRACE_STATISTICS} {VISIBLE_TRACES} AND {key} IS NOT NULL "
+                    "GROUP BY 1 ORDER BY requests DESC, key",
+                    values,
+                ).fetchall()
+                for name, key in groups.items()
+            }
+        return {**period, "total": total, "users": None, **grouped}
 
     def application_trace(self, identifier, viewer):
         """Return None for another user's trace, exactly as if it did not exist."""

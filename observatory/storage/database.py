@@ -79,6 +79,8 @@ CREATE INDEX IF NOT EXISTS application_traces_started ON application_traces (sta
 ALTER TABLE users ADD COLUMN IF NOT EXISTS admin BOOLEAN NOT NULL DEFAULT false;
 -- Traces of a removed user stay visible to admins only.
 ALTER TABLE application_traces ADD COLUMN IF NOT EXISTS user_id TEXT REFERENCES users ON DELETE SET NULL;
+-- Derived from the payload on save; the API fills in missing ones when it starts.
+ALTER TABLE application_traces ADD COLUMN IF NOT EXISTS signals JSONB;
 CREATE TABLE IF NOT EXISTS collections (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,

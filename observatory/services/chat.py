@@ -1,12 +1,12 @@
 """Answer questions from a collection, streaming the answer and recording a trace."""
 
 import logging
-import re
 import time
 
 import psycopg
 
 from ..errors import ConflictError, UnavailableError
+from ..evaluation.signals import CHAT_PROJECT, cited_numbers
 from ..limits import MAX_CONTENT_CHARS
 from ..llm.client import embed, stream_chat
 from ..llm.providers import settings
@@ -38,7 +38,7 @@ def _store_tracer(store, user_id):
         except (ValueError, UnavailableError, psycopg.Error) as exc:
             logger.warning("Chat trace was not saved (%s)", type(exc).__name__)
 
-    return TraceRecorder("document-chat", save, capture_content=True)
+    return TraceRecorder(CHAT_PROJECT, save, capture_content=True)
 
 
 def _search_text(question, history):
@@ -116,5 +116,4 @@ def chat(store, documents, user_id, collection_id, question, history, top_k):
             raise
         yield "error", {"error": str(exc) if isinstance(exc, UnavailableError) else "The answer could not be completed"}
         return
-    numbers = {int(number) for number in re.findall(r"\[(\d+)\]", "".join(answer))}
-    yield "done", {"cited": sorted(numbers & set(range(1, len(chunks) + 1))), "trace_id": trace.id}
+    yield "done", {"cited": cited_numbers("".join(answer), len(chunks)), "trace_id": trace.id}

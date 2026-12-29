@@ -520,6 +520,72 @@ class ServiceTests(ServerCase):
         self.assertEqual(self.client._request("GET", path + "since=2999-01-01T00:00:00Z"), [])
         self.assertEqual(self.request_error(path + "status=maybe")[0], 400)
 
+    def chat_trace(self, client, answer=None, error=None, **attempt):
+        tracer = TraceRecorder(
+            "document-chat", lambda trace: client._request("POST", "/api/v1/application-traces", trace), True
+        )
+        try:
+            with tracer.trace("chat") as trace:
+                trace.record_candidates([{"chunk_id": "a", "score": 0.4}, {"chunk_id": "b", "score": 0.6}])
+                with trace.span("retrieve.dense"):
+                    pass
+                with trace.span("generate"):
+                    if error:
+                        raise error
+                trace.record_model_attempt("m", **attempt)
+                trace.record_content("answer", answer)
+        except type(error or ValueError()):
+            pass
+        return trace.id
+
+    def test_application_metrics_summarize_only_visible_traces(self):
+        path = "/api/v1/application-metrics"
+        empty = self.client._request("GET", path)
+        self.assertEqual((empty["total"]["requests"], empty["days"], empty["users"]), (0, [], None))
+        usage = {"input_tokens": 10, "output_tokens": 20, "ttft_ms": 500, "latency_ms": 1500}
+        self.chat_trace(self.client, "24 days [2]", **usage, finish_reason="stop")
+        uncited = self.chat_trace(self.client, "24 days [7]", finish_reason="length")
+        self.chat_trace(self.client, "I don\u2019t know.")
+        self.chat_trace(self.client, error=TimeoutError())
+        self.record_trace(self.add_user("other@example.com"), "theirs")
+        metrics = self.client._request("GET", path)
+        expected = {
+            "requests": 4, "errors": 1, "answers": 3, "uncited": 1, "unknown": 1, "finished": 2, "cut_off": 1,
+            "input_tokens": 10, "output_tokens": 20, "token_requests": 1, "ttft_p50_ms": 500, "ttft_requests": 1, "tokens_per_second": 20,
+            "match_score": 0.6,
+        }  # fmt: skip
+        self.assertEqual({key: metrics["total"][key] for key in expected}, expected)
+        self.assertGreater(metrics["total"]["duration_p95_ms"], 0)
+        self.assertEqual([(e["key"], e["requests"]) for e in metrics["error_types"]], [("TimeoutError", 1)])
+        self.assertEqual([(m["key"], m["requests"]) for m in metrics["models"]], [("m", 3)])
+        listed = "/api/v1/application-traces?project=document-chat&model=m&signal="
+        self.assertEqual([t["id"] for t in self.client._request("GET", listed + "uncited")], [uncited])
+        self.assertEqual([t["id"] for t in self.client._request("GET", listed + "cut_off")], [uncited])
+        self.users.set_admin(EMAIL, True)
+        metrics = self.client._request("GET", path)
+        self.assertEqual({u["key"]: u["requests"] for u in metrics["users"]}, {EMAIL: 4, "other@example.com": 1})
+        self.assertEqual(self.request_error(path + "?days=91")[0], 400)
+
+    def test_application_metrics_use_local_days_and_fill_in_older_traces(self):
+        identifier = self.chat_trace(self.client, "24 days")
+        with self.database.connect() as db:
+            # 20:00 UTC two days ago is already the next day in India.
+            db.execute(
+                "UPDATE application_traces SET signals = NULL, "
+                "started_at = (date_trunc('day', now() AT TIME ZONE 'UTC') - interval '28 hours') AT TIME ZONE 'UTC'"
+            )
+            utc = db.execute(
+                "SELECT to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day FROM application_traces"
+            )
+            utc_day = utc.fetchone()["day"]
+        self.assertEqual(self.store.application_traces(self.user)[0]["id"], identifier)
+        self.store.add_missing_signals()
+        path = "/api/v1/application-metrics?days=7&utc_offset="
+        [in_utc], [in_india] = (self.client._request("GET", path + offset)["days"] for offset in ("0", "330"))
+        self.assertEqual((in_utc["key"], in_utc["uncited"]), (utc_day, 1))
+        self.assertGreater(in_india["key"], utc_day)
+        self.assertEqual(self.client._request("GET", "/api/v1/application-metrics?days=1")["total"]["requests"], 0)
+
     def test_application_trace_records_error_without_changing_exception(self):
         tracer = ApplicationTracer("example", self.base, api_key=self.api_key)
         try:

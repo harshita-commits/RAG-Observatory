@@ -155,9 +155,25 @@ def list_application_traces(
     search: Annotated[str, Query(max_length=200, description="Matches the question, name, project, ID or user")] = "",
     status: Literal["OK", "ERROR"] | None = None,
     since: datetime | None = None,
+    signal: Literal["uncited", "unknown", "cut_off"] | None = None,
+    project: str | None = None,
+    model: str | None = None,
 ) -> list[schemas.ApplicationTraceSummary]:
     """Your own traces, newest first; admins see everyone's."""
-    return store.application_traces(user, limit, offset, search, status, since)
+    return store.application_traces(user, limit, offset, search, status, since, signal, project, model)
+
+
+@router.get("/application-metrics", tags=["application traces"])
+def get_application_metrics(
+    user: UserDep,
+    store: StoreDep,
+    days: Annotated[int, Query(ge=1, le=90)] = 7,
+    utc_offset: Annotated[
+        int, Query(ge=-840, le=840, description="Minutes ahead of UTC; decides when a day starts")
+    ] = 0,
+) -> schemas.TraceMetrics:
+    """Traffic, speed and answer quality of your own traces, or of everyone's for an admin."""
+    return store.trace_metrics(user, days, utc_offset)
 
 
 @router.get("/application-traces/{trace_id}", tags=["application traces"])

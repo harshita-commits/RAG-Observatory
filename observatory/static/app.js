@@ -11,6 +11,7 @@ const fmt = (v, digits = 3) => (v == null ? '—' : Number(v).toFixed(digits));
 const pct = v => (v == null ? '—' : `${(v * 100).toFixed(1)}%`);
 const avg = (r, k) => r?.summary?.[k]?.mean ?? null;
 
+let traceFilter = {}, liveDays = 7;
 let runs = [], traces = [], selected = '', view = 'overview';
 let datasets = [], session = null, draft = null, draftId = '', jobTimer = null;
 
@@ -96,8 +97,8 @@ function selectedRun() {
   return runs.find(r => r.id === selected) || runs[0];
 }
 
-function metric(name, value, note, unit = '', good = false) {
-  return `<div class="metric"><div class="label">${esc(name)}<span>↗</span></div><div class="value">${esc(value)}<span class="unit">${esc(unit)}</span></div><div class="note ${good ? 'good' : ''}">${esc(note)}</div></div>`;
+function metric(name, value, note, unit = '', good = false, extra = '') {
+  return `<div class="metric"><div class="label">${esc(name)}<span>↗</span></div><div class="value">${esc(value)}<span class="unit">${esc(unit)}</span></div><div class="note ${good ? 'good' : ''}">${esc(note)}</div>${extra}</div>`;
 }
 
 function panel(heading, sub, body, extra = '') {
@@ -206,16 +207,111 @@ function traceView() {
     + panel('Trace explorer', subtitle, `<div id="trace-table">${traceTable(traces, isExternal)}</div>`);
 }
 
+const traceLink = (filter, text = 'View traces →') => `<button class="link view-traces" data-filter="${esc(JSON.stringify(filter))}">${esc(text)}</button>`;
+const seconds = ms => (ms == null ? '—' : fmt(ms / 1000, 1));
+const timed = ms => (ms == null ? '—' : `${seconds(ms)} s`);
+const slowest = ms => (ms == null ? 'Not recorded in this period' : `Slowest 5% take over ${timed(ms)}`);
+const share = (part, whole) => (whole ? `${(part * 100 / whole).toFixed(0)}` : '—');
+const STOPPED = ['GeneratorExit', 'KeyboardInterrupt', 'CancelledError'];
+const SIGNALS = { uncited: 'Answers without sources', unknown: '"I don\'t know" answers', cut_off: 'Cut-off answers' };
+
+function dailyChart(days, series, name, format, stacked = false) {
+  const w = 570, h = 200, left = 52, top = 14, bottom = 26, ih = h - top - bottom;
+  const slot = (w - left - 10) / days.length;
+  const width = Math.min(stacked ? slot * 0.7 : slot * 0.8 / series.length, 34);
+  const total = d => (stacked ? series.reduce((sum, s) => sum + (s.value(d) || 0), 0) : Math.max(...series.map(s => s.value(d) || 0)));
+  const max = Math.max(...days.map(total)) || 1;
+  const y = v => top + (1 - v / max) * ih;
+  let svg = `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(name)}">`;
+  [0, 0.5, 1].forEach(f => {
+    svg += `<line class="axis" x1="${left}" x2="${w - 10}" y1="${y(f * max)}" y2="${y(f * max)}"/><text x="${left - 8}" y="${y(f * max) + 3}" text-anchor="end">${esc(format(f * max))}</text>`;
+  });
+  days.forEach((d, i) => {
+    const middle = left + slot * (i + 0.5);
+    let base = 0;
+    series.forEach((s, n) => {
+      const v = s.value(d) || 0;
+      const x = stacked ? middle - width / 2 : middle + (n - series.length / 2) * width;
+      if (v) svg += `<rect x="${x}" y="${y(base + v)}" width="${width * 0.92}" height="${ih * v / max}" fill="${s.color}" rx="2"><title>${esc(`${d.key} · ${s.name}: ${format(v)}`)}</title></rect>`;
+      if (stacked) base += v;
+    });
+    if (i % Math.ceil(days.length / 8) === 0) svg += `<text x="${middle}" y="${h - 8}" text-anchor="middle">${esc(d.key.slice(5))}</text>`;
+  });
+  const legend = series.map(s => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join('');
+  return `${svg}</svg><div class="legend">${legend}</div>`;
+}
+
+function groupTable(heading, groups, filter) {
+  const rows = groups.map(
+    g => `<tr><td class="name">${esc(g.key)}</td><td>${g.requests}</td><td>${share(g.errors, g.requests)}%</td><td>${timed(g.duration_p50_ms)}</td><td>${timed(g.ttft_p50_ms)}</td><td>${g.token_requests ? (g.input_tokens + g.output_tokens).toLocaleString() : '—'}</td><td>${traceLink(filter(g))}</td></tr>`,
+  ).join('');
+  return `<div class="table-scroll"><table><thead><tr><th>${esc(heading)}</th><th>Requests</th><th>Errors</th><th>Typical time</th><th>Typical TTFT</th><th>Tokens</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="7">Nothing recorded in this period.</td></tr>'}</tbody></table></div>`;
+}
+
+async function liveView() {
+  const m = await api(`/api/v1/application-metrics?days=${liveDays}&utc_offset=${-new Date().getTimezoneOffset()}`);
+  const t = m.total, since = m.since;
+  const recorded = Object.fromEntries(m.days.map(d => [d.key, d]));
+  const days = Array.from({ length: liveDays }, (_, i) => {
+    const key = new Date(Date.parse(m.first_day) + i * 86400000).toISOString().slice(0, 10);
+    return recorded[key] || { key };
+  });
+  const quality = (signal, whole, wholeName) => metric(
+    SIGNALS[signal].toUpperCase(), share(t[signal], whole), `${t[signal]} of ${whole} ${wholeName}`, whole ? '%' : '', false,
+    t[signal] ? traceLink({ since, signal }) : '',
+  );
+  const tokens = t.input_tokens + t.output_tokens;
+  const thousands = v => Math.round(v).toLocaleString();
+  const count = v => (Number.isInteger(v) ? String(v) : v.toFixed(1));
+  const errors = m.error_types.map(
+    e => `<div class="split" style="justify-content:space-between;margin:12px 0"><span>${esc(STOPPED.includes(e.key) ? `Stopped by the caller (${e.key})` : e.key === 'Unknown' ? 'No failing step recorded' : e.key)}</span><span>${badge(e.requests, 'error')}</span></div>`,
+  ).join('');
+  const periods = [[1, 'Today'], [7, 'Last 7 days'], [30, 'Last 30 days'], [90, 'Last 90 days']];
+  return title('LIVE OVERVIEW', 'How is it going?', `${session.admin ? 'Everyone\'s requests, because you are an admin.' : 'Your own requests.'} Times and scores cover successful requests.`,
+    `<select id="live-days" aria-label="Period">${periods.map(([d, name]) => `<option value="${d}" ${d === liveDays ? 'selected' : ''}>${name}</option>`).join('')}</select>`)
+    + `<div class="metrics">${metric('REQUESTS', t.requests, m.users ? `${m.users.length} active user${m.users.length === 1 ? '' : 's'}` : 'In this period', '', false, t.requests ? traceLink({ since }) : '')}`
+    + metric('ERROR RATE', share(t.errors, t.requests), `${t.errors} of ${t.requests} requests`, t.requests ? '%' : '', false, t.errors ? traceLink({ since, status: 'ERROR' }) : '')
+    + metric('RESPONSE TIME', timed(t.duration_p50_ms), slowest(t.duration_p95_ms))
+    + metric('TIME TO FIRST TOKEN', timed(t.ttft_p50_ms), `${slowest(t.ttft_p95_ms)}${t.ttft_requests ? ` · recorded by ${t.ttft_requests} of ${t.requests}` : ''}`)
+    + metric('SEARCH TIME', timed(t.search_p50_ms), 'Finding matching passages')
+    + metric('ANSWER TIME', timed(t.answer_p50_ms), 'Waiting for and writing the answer')
+    + metric('WRITING SPEED', t.tokens_per_second == null ? '—' : fmt(t.tokens_per_second, 0), 'After the first token', t.tokens_per_second == null ? '' : ' tokens/s')
+    + metric('TOKENS PER REQUEST', t.token_requests ? thousands(tokens / t.token_requests) : '—', `${thousands(t.input_tokens)} in · ${thousands(t.output_tokens)} out in total`)
+    + quality('uncited', t.answers, 'document chat answers')
+    + quality('unknown', t.answers, 'document chat answers')
+    + quality('cut_off', t.finished, 'requests hit the length limit')
+    + metric('SEARCH MATCH SCORE', fmt(t.match_score, 2), 'Best passage per question, document chat')
+    + '</div>'
+    + `<div class="grid-2">${panel('Requests per day', 'Hover over a bar for its value', `<div class="panel-body">${dailyChart(days, [{ name: 'Succeeded', color: '#2b8c7c', value: d => d.requests - d.errors }, { name: 'Failed', color: '#c96c68', value: d => d.errors }], 'Requests per day', count, true)}</div>`)}`
+    + `${panel('Errors by type', 'Innermost failing step', `<div class="panel-body">${errors || '<p class="muted">No errors in this period.</p>'}</div>`)}</div>`
+    + `<div class="grid-2">${panel('Speed per day', 'Typical request, in seconds', `<div class="panel-body">${dailyChart(days, [{ name: 'Response time', color: '#2b8c7c', value: d => d.duration_p50_ms }, { name: 'Time to first token', color: '#d3ac77', value: d => d.ttft_p50_ms }], 'Response time and time to first token per day', seconds)}</div>`)}`
+    + `${panel('Tokens per day', 'Reported by the model', `<div class="panel-body">${dailyChart(days, [{ name: 'Input', color: '#2b8c7c', value: d => d.input_tokens }, { name: 'Output', color: '#d3ac77', value: d => d.output_tokens }], 'Tokens per day', thousands, true)}</div>`)}</div>`
+    + panel('By project', 'Which application the requests came from', groupTable('Project', m.projects, g => ({ since, project: g.key })))
+    + '<div class="section-gap"></div>'
+    + panel('By model', 'Requests that recorded a model', groupTable('Model', m.models, g => ({ since, model: g.key })))
+    + (m.users ? `<div class="section-gap"></div>${panel('By user', 'Visible to admins only', groupTable('User', m.users, g => ({ since, search: g.key === 'Removed user' ? '' : g.key })))}` : '');
+}
+
+function traceFilterNotice() {
+  const { since, signal, status, project, model } = traceFilter;
+  if (!since) return '';
+  const parts = [SIGNALS[signal] || (status ? 'Errors' : 'Requests'), project, model].filter(Boolean).join(' · ');
+  return `<div class="notice"><span><strong>${esc(parts)}</strong> since ${esc(new Date(since).toLocaleDateString())}</span><button class="link view-traces" data-filter="{}">Show all traces</button></div>`;
+}
+
 function applicationTraceView() {
   const scope = session.admin ? 'Everyone\'s traces, because you are an admin' : 'Only you and admins can see these traces';
   return title('APPLICATION TELEMETRY', 'See your pipeline.', 'Inspect instrumented application requests without a benchmark or evaluation run.')
     + `<div class="notice">Only instrumented stages are shown. Content is captured only when explicitly enabled by your application; missing data is not inferred.</div>`
+    + traceFilterNotice()
     + `<div class="filters"><input id="app-trace-search" type="search" placeholder="Search questions, projects or IDs, then press Enter" aria-label="Search traces"><select id="app-trace-status" aria-label="Status"><option value="">Any status</option><option value="OK">OK</option><option value="ERROR">Errors only</option></select><select id="app-trace-days" aria-label="Period"><option value="">Any time</option><option value="1">Last 24 hours</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select></div>`
     + panel('Application traces', `${scope} · latest 100 matches`, '<div id="app-trace-table"></div>');
 }
 
 async function loadApplicationTraces() {
-  const query = new URLSearchParams({ limit: 100, search: $('#app-trace-search').value });
+  const { since, signal, project, model } = traceFilter;
+  const known = Object.entries({ since, signal, project, model }).filter(([, value]) => value);
+  const query = new URLSearchParams([...known, ['limit', 100], ['search', $('#app-trace-search').value]]);
   const days = $('#app-trace-days').value;
   if ($('#app-trace-status').value) query.set('status', $('#app-trace-status').value);
   if (days) query.set('since', new Date(Date.now() - days * 86400000).toISOString());
@@ -327,6 +423,7 @@ async function render() {
     overview: 'Overview',
     workbench: 'Run experiments',
     integration: 'Integrations',
+    live: 'Live overview',
     apptraces: 'Application traces',
     experiments: 'Experiments',
     traces: 'Trace explorer',
@@ -336,7 +433,7 @@ async function render() {
   };
   $('#breadcrumb').textContent = titles[view];
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.view === view));
-  if (!runs.length && !['workbench', 'integration', 'apptraces'].includes(view)) {
+  if (!runs.length && !['workbench', 'integration', 'live', 'apptraces'].includes(view)) {
     $('#main').innerHTML = title('EVALUATION WORKSPACE', 'Understand every answer.', 'Your local RAG evaluation workspace.') + empty();
     return;
   }
@@ -349,6 +446,7 @@ async function render() {
     overview,
     workbench,
     integration,
+    live: liveView,
     apptraces: applicationTraceView,
     experiments,
     traces: traceView,
@@ -373,7 +471,15 @@ function bind() {
     b.onclick = () => { selected = b.dataset.id; navigate('traces'); };
   });
   bindTraces();
+  if ($('#live-days')) {
+    $('#live-days').onchange = e => { liveDays = Number(e.target.value); render().catch(showError); };
+  }
+  document.querySelectorAll('.view-traces').forEach(b => {
+    b.onclick = () => { traceFilter = JSON.parse(b.dataset.filter); navigate('apptraces'); };
+  });
   if ($('#app-trace-search')) {
+    $('#app-trace-search').value = traceFilter.search || '';
+    $('#app-trace-status').value = traceFilter.status || '';
     const load = () => loadApplicationTraces().catch(showError);
     ['#app-trace-search', '#app-trace-status', '#app-trace-days'].forEach(id => { $(id).onchange = load; });
     load();
@@ -867,7 +973,7 @@ function bindWorkbench() {
   }
 }
 
-document.querySelectorAll('nav button').forEach(b => { b.onclick = () => navigate(b.dataset.view); });
+document.querySelectorAll('nav button').forEach(b => { b.onclick = () => { traceFilter = {}; navigate(b.dataset.view); }; });
 $('#refresh').onclick = () => refresh().catch(showError);
 $('#api-key').onclick = () => createApiKey().catch(showError);
 $('#sign-out').onclick = () => api('/api/v1/session', { method: 'DELETE' }).then(() => location.reload()).catch(showError);

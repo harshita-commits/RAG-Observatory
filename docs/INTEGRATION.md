@@ -42,6 +42,8 @@ trace.record_model_attempt("llama3.2:3b", provider="ollama", latency_ms=1200, tt
 
 Candidate `text` and `source` are discarded unless `capture_content=True`; `chunk_id` and `score` are always stored. Both views use one renderer, but live requests have no reference answer or quality scores because they are unlabeled.
 
+Metrics use the last model attempt. Search and answer times come from spans whose names start with `retriev` and `generat`. Answer-quality checks cover document chat only: an answer counts as unsourced when it cites no listed passage, unless it says "I don't know".
+
 `ttft_ms` is the optional time from calling the model to its first text, including any model loading but not retrieval.
 
 The SDK delivers completed traces through a bounded, in-memory background queue. Queue overflow, oversized traces, and delivery errors are logged and counted. Additional spans beyond the 100-span limit are omitted, and the trace is marked truncated. `flush()` and `close()` return whether the queue drained; check `delivery_stats["failed"]` and `delivery_stats["dropped"]` to determine whether deliveries failed. There is no durable retry or guarantee of delivery on process exit. Create one tracer per application process, and close it on shutdown after active requests finish; a trace completed after closing is dropped. Use a separate trace for each request. Do not share a single trace across concurrent threads or asynchronous tasks; concurrent traces can share a tracer. The SDK supports loopback HTTP only.
@@ -51,8 +53,9 @@ For direct HTTP integrations, send an API key as `Authorization: Bearer <key>`. 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | POST | `/api/v1/application-traces` | Store one validated, completed version-1 trace; maximum 256 KiB |
-| GET | `/api/v1/application-traces?limit=100&offset=0` | List your traces with timing, TTFT and tokens; optional `search`, `status` (`OK`/`ERROR`) and `since` (ISO time) |
+| GET | `/api/v1/application-traces?limit=100&offset=0` | List your traces with timing, TTFT and tokens; optional `search`, `status` (`OK`/`ERROR`), `since` (ISO time), `signal` (`uncited`, `unknown`, `cut_off`), `project` and `model` |
 | GET | `/api/v1/application-traces/{id}` | Read the full stored trace |
+| GET | `/api/v1/application-metrics?days=7&utc_offset=330` | Traffic, speed, tokens and answer quality of your traces, in total and by day, project, model and error |
 
 The SDK emits the contract; see `observatory/application_traces.py` for its accepted fields. These traces are separate from experiment runs, contain no quality score, and do not require labeled questions. The dashboard displays the latest 100; API clients can paginate. Correlating traces with labeled tests, framework adapters, multi-user access, retention controls, and distributed ingestion are not implemented.
 
