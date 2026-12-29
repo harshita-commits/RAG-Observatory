@@ -4,11 +4,30 @@ A local evaluation workbench for document question answering: **run experiments 
 
 The project measures which configuration works on a labeled question set and helps explain failures. It does not train a neural model. Its default generator extracts sentences from evidence; live LLM generation and RAGAS judging are explicit options.
 
+## Get the code from GitHub
+
+The easiest way to try RAG Observatory is Docker Desktop. It provides the dashboard, worker, PostgreSQL, MLflow and an Ollama local-model service without requiring a native Python environment.
+
+```powershell
+git clone https://github.com/harshita-commits/RAG-Observatory.git
+cd RAG-Observatory
+```
+
+Requirements:
+
+- Git
+- Docker Desktop with Linux containers and Docker Compose
+- Python 3.11+ only for native or SDK/CLI use (Docker is not required for cloning the repository)
+- Node.js 22.12+ only when developing the frontend outside Docker
+- Internet access for the first Docker image, Python package and Ollama model downloads
+
+Continue with **[Run the complete stack with Docker](#run-the-complete-stack-with-docker-local-llama)** for the quickest setup, or **[Start MLflow and the dashboard](#start-mlflow-and-the-dashboard)** for native Windows development.
+
 ## Run the complete stack with Docker (local Llama)
 
 Requirements: Docker Desktop running Linux containers, Docker Compose, internet for the first image/model downloads, and enough disk/RAM for the model. `docker/compose.yaml` enables NVIDIA GPU passthrough (`driver: nvidia`) for the `ollama` service (`LLAMA_ARG_FIT_TARGET=1150` is tuned for 4 GB VRAM GPUs; the chat model stays loaded for an hour after use, set by `OLLAMA_KEEP_ALIVE`); remove the `deploy.resources.reservations.devices` block in `docker/compose.yaml` on CPU-only machines.
 
-Run these commands **from the `rag-observatory` directory**. Stop native dashboard/MLflow/Ollama processes occupying ports 8000/5000/11434 first.
+Run these commands **from the cloned `RAG-Observatory` directory**. Stop native dashboard/MLflow/Ollama processes occupying ports 8000/5000/11434 first.
 
 ```powershell
 .\docker\docker.ps1 up -d --build
@@ -70,11 +89,11 @@ An administrator can also create a user from the command line:
 .\docker\docker.ps1 exec dashboard python -m observatory user you@example.com
 ```
 
-The same command resets a password, and `--remove` deletes a user with their sessions and API keys. Application traces, including document chats, are private to the user or API key owner who made them; `--admin` lets a user see everyone's, and `--no-admin` undoes it. Collections, datasets, experiments and jobs are shared by everyone with an account. Programs and notebooks need an API key: choose **Create API key** in the dashboard and set it as `OBSERVATORY_API_KEY`. List or revoke keys at `/docs`.
+The same command resets a password, and `--remove` deletes a user with their sessions and API keys. Application traces, including document chats, are private to the user or API key owner who made them; `--admin` lets a user see everyone's, and `--no-admin` undoes it. Collections, datasets, experiments and jobs are shared by everyone with an account. Programs and notebooks need an API key: create one under **Settings** in the dashboard and set it as `OBSERVATORY_API_KEY`. You can also list or revoke keys there.
 
 ## Chat with your documents
 
-Create a collection, upload files and ask questions through the API (`/docs`), the Python client or [rag.ipynb](rag.ipynb):
+Create a collection and upload files under **Documents**, then ask questions under **Document chat**. Conversation history remains in the current page only; leaving the page clears it. You can also use the API (`/docs`), the Python client or [rag.ipynb](rag.ipynb):
 
 ```python
 from observatory.client import ObservatoryClient
@@ -114,19 +133,29 @@ Supported version ranges are in [requirements.txt](requirements.txt), grouped by
 
 Python 3.11+ is required. The SDK needs only the standard library; everything else needs `requirements.txt` and a running PostgreSQL (`.\docker\docker.ps1 up -d postgres`).
 
-The integrations are already installed in this workspace. Start the services in **two separate PowerShell terminals**. If a service is already listening on its port, use the existing service or stop it before starting another instance.
+For a native dashboard, build the React interface after installing Node.js 22.12 or later:
+
+```powershell
+npm --prefix frontend ci
+npm --prefix frontend run build
+```
+
+Docker builds these assets automatically. Repeat the build after frontend changes.
+Run `npm --prefix frontend test` for the frontend tests. Dashboard navigation uses URL fragments, so pages can be reloaded and shared without a server-side route for each screen. Trace filters and unsaved drafts are held in memory and cleared on reload or sign-out.
+
+Clone the repository and create the native environment as described above. Start the services in **two separate PowerShell terminals**. If a service is already listening on its port, use the existing service or stop it before starting another instance.
 
 Terminal 1 — MLflow tracking:
 
 ```powershell
-cd rag-observatory
-.\start-mlflow.ps1
+cd RAG-Observatory
+.\.venv\Scripts\python.exe -X utf8 -m mlflow server --host 127.0.0.1 --port 5000 --workers 1 --backend-store-uri sqlite:///artifacts/mlflow.db --artifacts-destination ./artifacts/mlartifacts
 ```
 
 Terminal 2 — Observatory dashboard:
 
 ```powershell
-cd rag-observatory
+cd RAG-Observatory
 .\start-dashboard.ps1
 ```
 
@@ -413,7 +442,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip check
 ```
 
-`start-mlflow.ps1` uses the same project environment, stores tracking metadata in `artifacts/mlflow.db`, and serves artifacts from `artifacts/mlartifacts`. Open [MLflow](http://127.0.0.1:5000). Keep that terminal running while using MLflow-enabled experiments.
+The direct MLflow command in the native setup uses the same project environment, stores tracking metadata in `artifacts/mlflow.db`, and serves artifacts from `artifacts/mlartifacts`. Open [MLflow](http://127.0.0.1:5000). Keep that terminal running while using MLflow-enabled experiments.
 
 The RAGAS adapter remains pinned to its v0.2.15 API; LangChain packages are constrained to the compatible 0.3 series. RAGAS needs a working judge and embedding provider: either downloaded local models in Ollama or hosted-provider credentials. Installing the library alone does not provide a model service.
 
@@ -459,7 +488,7 @@ The test suite covers numerical formulas, optimized/full-scan score parity, pair
 | Symptom | What to check |
 | --- | --- |
 | RAGAS is installed but its checkbox is disabled | For Ollama, start the service and pull the configured judge and embedding models; for OpenAI, set the server key. Refresh and select live generation for built-in experiments |
-| MLflow job cannot connect | Start `start-mlflow.ps1`; check that the server's `MLFLOW_TRACKING_URI` matches its address |
+| MLflow job cannot connect | Start the MLflow command shown in the native setup; check that the server's `MLFLOW_TRACKING_URI` matches its address |
 | “Sign in or send a valid API key” | Sign in again, or set `OBSERVATORY_API_KEY` to a current key |
 | Jobs stay `QUEUED` | Check that the worker is running: `.\docker\docker.ps1 logs worker` |
 | Port already in use | Use the existing service or stop your earlier instance; the scripts also accept `-Port` |
@@ -482,12 +511,12 @@ observatory/
   rag/                  Parsing, OCR, chunking, TF-IDF / BM25 / RRF
   llm/                  Ollama/OpenAI chat, embeddings and vision, RAGAS judge
   storage/              PostgreSQL schema, users, runs, jobs, traces and documents
-  static/               Browser UI, no CDN or build step
+  static/               Browser assets (the React app is built from frontend/)
+frontend/         React and TypeScript dashboard source
 examples/         Labeled benchmark and runnable integration adapter
 tests/            Numerical, parser, pipeline and HTTP integration tests
 docs/             Integration, scalability and interview guides
 start-dashboard.ps1  Start Observatory and its worker with the project environment
-start-mlflow.ps1     Start the local MLflow tracking server
 requirements.txt     All dependencies, grouped by purpose
 docker/              Dockerfile, Compose files and PowerShell wrapper
 ```
