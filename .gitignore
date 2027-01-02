@@ -1,0 +1,12 @@
+.venv/
+.env
+artifacts/
+data/
+__pycache__/
+*.pyc
+mlruns/
+mlartifacts/
+mlflow.db
+*.egg-info/
+frontend/node_modules/
+observatory/static/views.js

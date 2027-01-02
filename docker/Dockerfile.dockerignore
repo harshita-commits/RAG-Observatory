@@ -1,0 +1,14 @@
+*
+!requirements.txt
+!observatory/
+!observatory/**
+!examples/
+!examples/**
+!frontend/
+!frontend/**
+frontend/node_modules/
+frontend/.npmrc
+**/.env
+**/.env.*
+**/__pycache__/
+**/*.pyc

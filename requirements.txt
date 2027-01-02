@@ -1,0 +1,31 @@
+# Offline experiments and the SDK need none of these packages.
+
+# --- Dashboard and API server ---
+# Keep in sync with the `server` extra in pyproject.toml.
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+python-multipart>=0.0.20,<1
+psycopg[binary]>=3.2,<4
+
+# --- Live LLMs, RAGAS evaluation and MLflow tracking ---
+# RAGAS uses its documented v0.2 API, deliberately pinned for compatibility.
+ragas==0.2.15
+langchain-openai>=0.3.8,<0.4
+langchain-ollama>=0.3.10,<0.4
+openai>=1.68,<2
+mlflow>=3.1,<4
+
+# --- Document parsers, OCR and image handling ---
+# PyMuPDF is licensed under the AGPL or a commercial licence.
+pymupdf>=1.26,<3
+rapidocr>=3.8,<4
+onnxruntime>=1.20,<2
+pillow>=11,<14
+pandas>=2.2,<4
+xlrd>=2.0.1,<3
+python-docx>=1.1.2,<2
+openpyxl>=3.1.5,<4
+python-pptx>=1.0.2,<2
+
+# --- Development: linting and formatting ---
+ruff>=0.17,<0.18

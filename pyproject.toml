@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rag-observatory"
+version = "0.2.0"
+description = "Local RAG experiments, framework-independent evaluation and LLM telemetry"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+server = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1", "python-multipart>=0.0.20,<1", "psycopg[binary]>=3.2,<4"]
+
+[project.scripts]
+rag-observatory = "observatory.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["observatory*"]
+
+[tool.setuptools.package-data]
+observatory = ["static/*"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["*.ipynb", "*.md"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B"]
+ignore = ["E501", "B905"]
